@@ -55,7 +55,12 @@ if (topFlags.version) {
   process.exit(0);
 }
 
-const [subcommand, ...subArgs] = positionals;
+// Subcommand flags must be read from the raw argv: with `strict: false`,
+// parseArgs turns `--name api` into a boolean flag plus a stray positional.
+const rawArgs    = process.argv.slice(2);
+const subIndex   = rawArgs.findIndex(a => !a.startsWith('-'));
+const subcommand = positionals[0];
+const subArgs    = subIndex === -1 ? [] : rawArgs.slice(subIndex + 1);
 
 if (topFlags.help && !subcommand) {
   console.log(HELP_ROOT);
@@ -85,15 +90,15 @@ switch (subcommand) {
     break;
 
   case 'list':
-    runList();
+    await runList();
     break;
 
   case 'logs':
-    runLogs(subArgs);
+    await runLogs(subArgs);
     break;
 
   case 'stop':
-    runStop(subArgs);
+    await runStop(subArgs);
     break;
 
   case 'help': {

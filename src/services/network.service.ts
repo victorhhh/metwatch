@@ -1,44 +1,111 @@
 // ---------------------------------------------------------------------------
 // Network Service
 //
-// Wraps systeminformation network APIs to produce normalized NetworkMetrics.
+// Produces NetworkMetrics from cumulative per-interface counters. Rates are
+// deltas between successive calls, so the first call reports zero rates.
 //
-// Per-tick call: si.networkStats() — cumulative byte/packet counters (delta-based)
-// Cached call:   si.networkInterfaces() — static info refreshed every 30 s or on
-//                the first call. IP addresses and operstate almost never change.
+// Platform strategy:
+//   Windows      → .NET NetworkInterface statistics through the shared
+//                  PowerShell session (~35ms per call; systeminformation's
+//                  si.networkStats spawns PowerShell each time, ~500ms).
+//   macOS/Linux  → si.networkStats('*') per tick, si.networkInterfaces()
+//                  cached for 30 s (IP addresses and link state rarely change).
 //
-// Rates are calculated as deltas between successive calls — same approach as
-// disk.service.ts. First call returns zero rates.
+// Counter safety: a missing sample, a counter reset or an interface that
+// re-appears must never produce a fake spike (e.g. 0 → 5 GB treated as 5 GB
+// transferred in one tick). See computeRate().
 // ---------------------------------------------------------------------------
 
 import si from 'systeminformation';
 import type { NetworkMetrics, NetworkInterface } from '../types/metrics.types.ts';
+import { getSharedPowerShell } from './powershell.ts';
 
-// ── Delta tracking ────────────────────────────────────────────────────────────
-
-interface IfaceSnapshot {
-  rx_bytes:   number;
-  tx_bytes:   number;
-  rx_sec:     number;   // packets
-  tx_sec:     number;
-  rx_errors:  number;
-  tx_errors:  number;
-  rx_dropped: number;
-  tx_dropped: number;
-  ts:         number;
+/** Cumulative counters for one interface at one point in time. */
+export interface IfaceCounters {
+  iface:     string;
+  operstate: 'up' | 'down' | 'unknown';
+  loopback:  boolean;
+  ip4:       string;
+  ip6:       string;
+  rxBytes:   number | null;
+  txBytes:   number | null;
+  rxPackets: number | null;
+  txPackets: number | null;
+  rxErrors:  number;
+  txErrors:  number;
+  rxDrops:   number;
+  txDrops:   number;
 }
 
-const _prev = new Map<string, IfaceSnapshot>();
+// ── Rate computation ──────────────────────────────────────────────────────────
 
-// ── Static interface cache ────────────────────────────────────────────────────
-// networkInterfaces() enumerates all NICs including virtual ones — expensive.
-// Cache for 30 s; refresh on expiry or when a previously-unknown iface appears.
+/**
+ * Per-second rate between two cumulative counter readings. Returns 0 when
+ * there is no valid baseline: first sample, missing value, a zero baseline
+ * (counter not yet populated) or a counter that went backwards (reset).
+ */
+export function computeRate(prev: number | null | undefined, curr: number | null, dtSec: number): number {
+  if (prev === null || prev === undefined || curr === null) return 0;
+  if (prev <= 0 || curr < prev || dtSec <= 0) return 0;
+  return (curr - prev) / dtSec;
+}
+
+// ── Windows: .NET via PowerShell ──────────────────────────────────────────────
+
+// Must stay on one line (see powershell.ts). Tab-separated fields:
+//   name, type, status, rxBytes, txBytes, rxPackets, txPackets,
+//   rxErrors, txErrors, rxDrops, txDrops, ipv4, ipv6
+const WIN_NET_SCRIPT =
+  "[System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { " +
+  "$s = $_.GetIPStatistics(); $p = $_.GetIPProperties(); " +
+  "$v4 = ($p.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1).Address; " +
+  "$v6 = ($p.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetworkV6' } | Select-Object -First 1).Address; " +
+  "\"$($_.Name)`t$($_.NetworkInterfaceType)`t$($_.OperationalStatus)`t$($s.BytesReceived)`t$($s.BytesSent)`t" +
+  "$($s.UnicastPacketsReceived + $s.NonUnicastPacketsReceived)`t$($s.UnicastPacketsSent + $s.NonUnicastPacketsSent)`t" +
+  "$($s.IncomingPacketsWithErrors)`t$($s.OutgoingPacketsWithErrors)`t$($s.IncomingPacketsDiscarded)`t$($s.OutgoingPacketsDiscarded)`t$v4`t$v6\" }";
+
+function num(field: string | undefined): number | null {
+  if (field === undefined || field.trim() === '') return null;
+  const n = Number(field);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function parseWindowsNetOutput(raw: string): IfaceCounters[] {
+  const out: IfaceCounters[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const f = line.split('\t');
+    if (f.length < 13 || !f[0]) continue;
+    const status = (f[2] ?? '').toLowerCase();
+    out.push({
+      iface:     f[0],
+      loopback:  f[1] === 'Loopback',
+      operstate: status === 'up' ? 'up' : status === 'down' ? 'down' : 'unknown',
+      rxBytes:   num(f[3]),
+      txBytes:   num(f[4]),
+      rxPackets: num(f[5]),
+      txPackets: num(f[6]),
+      rxErrors:  num(f[7]) ?? 0,
+      txErrors:  num(f[8]) ?? 0,
+      rxDrops:   num(f[9]) ?? 0,
+      txDrops:   num(f[10]) ?? 0,
+      ip4:       f[11] ?? '',
+      ip6:       f[12] ?? '',
+    });
+  }
+  return out;
+}
+
+async function readCountersWindows(): Promise<IfaceCounters[]> {
+  return parseWindowsNetOutput(await getSharedPowerShell().run(WIN_NET_SCRIPT, 5_000));
+}
+
+// ── macOS / Linux: systeminformation ──────────────────────────────────────────
 
 const IFACE_CACHE_TTL = 30_000;
-let _ifaceCache: Map<string, { ip4: string; ip6: string; operstate: string }> = new Map();
+let _ifaceCache: Map<string, { ip4: string; ip6: string; operstate: string; internal: boolean }> = new Map();
 let _ifaceCacheTs = 0;
 
-async function getStaticIfaceMap(): Promise<Map<string, { ip4: string; ip6: string; operstate: string }>> {
+async function getStaticIfaceMap(): Promise<typeof _ifaceCache> {
   const now = Date.now();
   if (now - _ifaceCacheTs < IFACE_CACHE_TTL) return _ifaceCache;
 
@@ -46,13 +113,11 @@ async function getStaticIfaceMap(): Promise<Map<string, { ip4: string; ip6: stri
   const arr = Array.isArray(raw) ? raw : [raw];
   _ifaceCache = new Map(arr.map(i => [
     i.iface,
-    { ip4: i.ip4 ?? '', ip6: i.ip6 ?? '', operstate: i.operstate ?? '' },
+    { ip4: i.ip4 ?? '', ip6: i.ip6 ?? '', operstate: i.operstate ?? '', internal: i.internal ?? false },
   ]));
   _ifaceCacheTs = now;
   return _ifaceCache;
 }
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
 
 function operstate(s: string | undefined): 'up' | 'down' | 'unknown' {
   if (s === 'up')   return 'up';
@@ -60,79 +125,74 @@ function operstate(s: string | undefined): 'up' | 'down' | 'unknown' {
   return 'unknown';
 }
 
-// ── Collator for sorting (avoids constructing one inside the comparator) ──────
+async function readCountersSi(): Promise<IfaceCounters[]> {
+  const [stats, staticInfo] = await Promise.all([si.networkStats('*'), getStaticIfaceMap()]);
+  const arr = Array.isArray(stats) ? stats : [stats];
+  return arr.filter(s => s.iface).map((s): IfaceCounters => {
+    const info = staticInfo.get(s.iface);
+    return {
+      iface:     s.iface,
+      loopback:  info?.internal ?? (s.iface === 'lo' || s.iface.startsWith('lo0')),
+      operstate: operstate(info?.operstate ?? s.operstate),
+      ip4:       info?.ip4 ?? '',
+      ip6:       info?.ip6 ?? '',
+      rxBytes:   typeof s.rx_bytes === 'number' ? s.rx_bytes : null,
+      txBytes:   typeof s.tx_bytes === 'number' ? s.tx_bytes : null,
+      rxPackets: null,
+      txPackets: null,
+      rxErrors:  s.rx_errors  ?? 0,
+      txErrors:  s.tx_errors  ?? 0,
+      rxDrops:   s.rx_dropped ?? 0,
+      txDrops:   s.tx_dropped ?? 0,
+    };
+  });
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+let _prev: { ts: number; byIface: Map<string, IfaceCounters> } | null = null;
+
 const _collator = new Intl.Collator(undefined, { sensitivity: 'base' });
 
-// ── Fetch ─────────────────────────────────────────────────────────────────────
-
-export async function fetchNetworkMetrics(): Promise<NetworkMetrics> {
-  const now = Date.now();
-
-  // Stats every tick; static info from cache (refreshed every 30 s)
-  const [stats, staticInfo] = await Promise.all([
-    si.networkStats('*'),
-    getStaticIfaceMap(),
-  ]);
-
-  const statsArray = Array.isArray(stats) ? stats : [stats];
-
+/** Turn two counter snapshots into NetworkMetrics. Exported for tests. */
+export function buildNetworkMetrics(
+  prev: { ts: number; byIface: Map<string, IfaceCounters> } | null,
+  curr: IfaceCounters[],
+  now: number,
+): NetworkMetrics {
+  const dtSec = prev ? (now - prev.ts) / 1000 : 0;
   const interfaces: NetworkInterface[] = [];
   let totalRx = 0;
   let totalTx = 0;
 
-  for (const s of statsArray) {
-    const iface = s.iface ?? '';
-    if (!iface) continue;
-
-    const prev = _prev.get(iface);
-    const dtSec = prev ? Math.max(0.001, (now - prev.ts) / 1000) : 1;
-
-    const rxBPS = prev ? Math.max(0, ((s.rx_bytes ?? 0) - prev.rx_bytes) / dtSec) : 0;
-    const txBPS = prev ? Math.max(0, ((s.tx_bytes ?? 0) - prev.tx_bytes) / dtSec) : 0;
-    const rxPPS = prev ? Math.max(0, ((s.rx_sec   ?? 0) - prev.rx_sec)   / dtSec) : 0;
-    const txPPS = prev ? Math.max(0, ((s.tx_sec   ?? 0) - prev.tx_sec)   / dtSec) : 0;
-
-    _prev.set(iface, {
-      rx_bytes:   s.rx_bytes   ?? 0,
-      tx_bytes:   s.tx_bytes   ?? 0,
-      rx_sec:     s.rx_sec     ?? 0,
-      tx_sec:     s.tx_sec     ?? 0,
-      rx_errors:  s.rx_errors  ?? 0,
-      tx_errors:  s.tx_errors  ?? 0,
-      rx_dropped: s.rx_dropped ?? 0,
-      tx_dropped: s.tx_dropped ?? 0,
-      ts:         now,
-    });
-
-    const info = staticInfo.get(iface);
-
-    totalRx += rxBPS;
-    totalTx += txBPS;
-
-    // Skip loopback in displayed interfaces but keep it in totals
-    if (iface === 'lo' || iface === 'loopback') continue;
-
+  for (const c of curr) {
+    if (c.loopback) continue;
+    const p = prev?.byIface.get(c.iface);
+    const rx = computeRate(p?.rxBytes, c.rxBytes, dtSec);
+    const tx = computeRate(p?.txBytes, c.txBytes, dtSec);
+    totalRx += rx;
+    totalTx += tx;
     interfaces.push({
-      iface,
-      ip4:             info?.ip4  ?? '',
-      ip6:             info?.ip6  ?? '',
-      operstate:       operstate(info?.operstate),
-      rxBytesPerSec:   Math.round(rxBPS),
-      txBytesPerSec:   Math.round(txBPS),
-      rxPacketsPerSec: Math.round(rxPPS),
-      txPacketsPerSec: Math.round(txPPS),
-      rxErrors:        s.rx_errors  ?? 0,
-      txErrors:        s.tx_errors  ?? 0,
-      rxDrops:         s.rx_dropped ?? 0,
-      txDrops:         s.tx_dropped ?? 0,
+      iface:           c.iface,
+      ip4:             c.ip4,
+      ip6:             c.ip6,
+      operstate:       c.operstate,
+      rxBytesPerSec:   Math.round(rx),
+      txBytesPerSec:   Math.round(tx),
+      rxPacketsPerSec: Math.round(computeRate(p?.rxPackets, c.rxPackets, dtSec)),
+      txPacketsPerSec: Math.round(computeRate(p?.txPackets, c.txPackets, dtSec)),
+      rxErrors:        c.rxErrors,
+      txErrors:        c.txErrors,
+      rxDrops:         c.rxDrops,
+      txDrops:         c.txDrops,
     });
   }
 
-  // Sort: up interfaces first, then by name using cached collator
+  // Up interfaces first, then busiest, then by name
   interfaces.sort((a, b) => {
-    if (a.operstate !== b.operstate) {
-      return a.operstate === 'up' ? -1 : 1;
-    }
+    if (a.operstate !== b.operstate) return a.operstate === 'up' ? -1 : b.operstate === 'up' ? 1 : 0;
+    const traffic = (b.rxBytesPerSec + b.txBytesPerSec) - (a.rxBytesPerSec + a.txBytesPerSec);
+    if (traffic !== 0) return traffic;
     return _collator.compare(a.iface, b.iface);
   });
 
@@ -142,4 +202,12 @@ export async function fetchNetworkMetrics(): Promise<NetworkMetrics> {
     totalTxBytesPerSec: Math.round(totalTx),
     timestamp: now,
   };
+}
+
+export async function fetchNetworkMetrics(): Promise<NetworkMetrics> {
+  const counters = process.platform === 'win32' ? await readCountersWindows() : await readCountersSi();
+  const now = Date.now();
+  const metrics = buildNetworkMetrics(_prev, counters, now);
+  _prev = { ts: now, byIface: new Map(counters.map(c => [c.iface, c])) };
+  return metrics;
 }

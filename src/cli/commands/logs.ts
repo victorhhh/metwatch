@@ -1,17 +1,17 @@
 // ---------------------------------------------------------------------------
 // CLI command: logs
 //
-// Prints buffered logs for a managed process to stdout.
-// With --follow / -f, tails live output until Ctrl+C.
-//
-// In Phase 2 this reads from the in-process LogManager (same Bun process as
-// the TUI). Phase 3 will replace this with a socket-based IPC read.
+// Prints buffered logs for a managed process from a running MetWatch
+// instance (over IPC). With --follow / -f, keeps streaming new lines until
+// Ctrl+C or until the instance exits.
 //
 // Usage:
 //   mw logs <name> [--follow] [--lines <n>]
 // ---------------------------------------------------------------------------
 
 import { HELP_LOGS } from '../help.ts';
+import { isNoInstanceError, sendIpcRequest } from '../ipc-client.ts';
+import type { LogLine } from '../../core/log-manager.ts';
 
 interface LogsOptions {
   name:   string;
@@ -21,7 +21,7 @@ interface LogsOptions {
 
 export function parseLogsArgs(argv: string[]): LogsOptions | null {
   const [name, ...rest] = argv;
-  if (!name) {
+  if (!name || name.startsWith('-')) {
     console.error('Error: missing process name.\n');
     console.log(HELP_LOGS);
     return null;
@@ -34,36 +34,50 @@ export function parseLogsArgs(argv: string[]): LogsOptions | null {
     const arg = rest[i];
     if (arg === '--follow' || arg === '-f') {
       follow = true;
-    } else if (arg === '--lines') {
+    } else if (arg === '--lines' || arg === '-n') {
       const n = parseInt(rest[++i] ?? '', 10);
       if (isNaN(n) || n < 1) {
         console.error('Error: --lines must be a positive integer.');
         return null;
       }
       lines = n;
+    } else {
+      console.error(`Error: unknown option "${arg}"\n`);
+      console.log(HELP_LOGS);
+      return null;
     }
   }
 
   return { name, follow, lines };
 }
 
-/**
- * `mw logs` launched WITHOUT the TUI — reads from a static snapshot.
- *
- * In the current architecture the log buffer only exists inside the TUI
- * process. Until Phase 3 IPC is implemented we print a helpful message
- * directing the user to the TUI.
- */
-export function runLogs(argv: string[]): void {
-  const opts = parseLogsArgs(argv);
-  if (!opts) return;
+function formatLine(l: LogLine): string {
+  const time = new Date(l.timestamp).toLocaleTimeString();
+  return `${time} ${l.stream === 'stderr' ? '[err] ' : ''}${l.line}`;
+}
 
-  // Phase 3 will establish a socket connection to the running TUI process
-  // and stream log lines from its LogManager over IPC. For now we inform
-  // the user that live logs are visible inside the TUI itself.
-  console.log(`[MetWatch] Logs for "${opts.name}" are available in the TUI dashboard.`);
-  console.log('  Open the dashboard:  mw');
-  console.log('  Then press [l] to focus the Logs panel and scroll with ↑ / ↓.');
-  console.log();
-  console.log('Phase 3 will add out-of-process `mw logs` support via socket IPC.');
+export async function runLogs(argv: string[]): Promise<void> {
+  const opts = parseLogsArgs(argv);
+  if (!opts) process.exit(1);
+
+  let failed = false;
+  try {
+    await sendIpcRequest(
+      { type: 'logs', name: opts.name, lines: opts.lines, follow: opts.follow },
+      (msg) => {
+        if (msg.type === 'log') {
+          const out = formatLine(msg.line);
+          if (msg.line.stream === 'stderr') console.error(out);
+          else console.log(out);
+        } else if (msg.type === 'error') {
+          console.error(`Error: ${msg.message}`);
+          failed = true;
+        }
+      },
+    );
+  } catch (err) {
+    console.error(isNoInstanceError(err) ? err.message : `Error: ${String(err)}`);
+    process.exit(1);
+  }
+  if (failed) process.exit(1);
 }

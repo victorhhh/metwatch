@@ -1,85 +1,86 @@
 // ---------------------------------------------------------------------------
-// Disk Widget — ink/React
+// Disk Widget
+//
+//   ┌─ Disk [d] ─────────── R 1.2 MB/s  W 30 KB/s ─┐
+//   │ C:\   ██████████████░░   89%  826G / 930G      │
+//   │ /home ████░░░░░░░░░░░░   23%  107G / 465G      │
+//   └───────────────────────────────────────────────┘
+//
+// IO rates live in the title (they are aggregate, not per mount) and are
+// omitted where the platform can't provide them.
 // ---------------------------------------------------------------------------
 
 import React, { useState, useEffect } from 'react';
-import { Box, Text } from 'ink';
+import { Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
 import { getDiskMetrics } from '../../core/state-manager.ts';
-import type { DiskMetrics, DiskMount } from '../../types/metrics.types.ts';
-import { formatBytes, colorPercent, truncate } from '../../utils/formatters.ts';
+import type { DiskMetrics } from '../../types/metrics.types.ts';
+import { fitEnd, formatBytesCompact, formatRate } from '../../utils/formatters.ts';
+import { ACCENT, MUTED } from '../theme.ts';
+import { Panel, innerWidth, innerHeight } from '../components/panel.tsx';
+import { Meter } from '../components/charts.tsx';
 
-function formatRate(bps: number): string {
-  if (bps < 1024)        return `${bps.toFixed(0)} B/s`;
-  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
-  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-}
+interface Props { width: number; height: number }
 
-function MountRow({ m }: { m: DiskMount }): React.ReactElement {
-  const barWidth = 10;
-  const filled   = Math.round((Math.min(100, m.percent) / 100) * barWidth);
-  const empty    = barWidth - filled;
-  const barColor = m.percent >= 90 ? 'red' : m.percent >= 75 ? 'yellow' : 'green';
-  const pctColor = colorPercent(m.percent);
-
-  return (
-    <Box>
-      <Text> [</Text>
-      <Text color={barColor}>{'█'.repeat(filled)}</Text>
-      <Text color="gray">{'░'.repeat(empty)}</Text>
-      <Text>] </Text>
-      <Text>{truncate(m.fs, 14)}  </Text>
-      <Text color="gray">{truncate(m.mount, 12)}  </Text>
-      <Text color="gray">{truncate(m.type, 6)}  </Text>
-      <Text>{formatBytes(m.used, 0)}/{formatBytes(m.total, 0)}  </Text>
-      <Text color={pctColor}>{m.percent.toFixed(1)}%</Text>
-    </Box>
-  );
-}
-
-export function DiskPanel(): React.ReactElement {
+export const DiskPanel = React.memo(function DiskPanel({ width, height }: Props): React.ReactElement {
   const [metrics, setMetrics] = useState<DiskMetrics | null>(getDiskMetrics);
 
-  useEffect(() => {
-    const unsub = bus.on('metrics:disk:updated', setMetrics);
-    return unsub;
-  }, []);
+  useEffect(() => bus.on('metrics:disk:updated', setMetrics), []);
 
-  return (
-    <Box
-      borderStyle="single"
-      borderColor="blue"
-      flexDirection="column"
-      flexGrow={1}
-      paddingX={1}
-      overflow="hidden"
-    >
-      <Text color="blue" bold> Disk [d=toggle] </Text>
-      {metrics === null ? (
-        <Text color="gray"> Collecting disk metrics…</Text>
-      ) : (
+  const w = innerWidth(width);
+  const h = innerHeight(height);
+
+  let body: React.ReactNode = <Text color={MUTED}>Collecting…</Text>;
+  let info: string | undefined;
+
+  if (metrics !== null) {
+    if (metrics.io) {
+      info = `R ${formatRate(metrics.io.readBytesPerSec)}  W ${formatRate(metrics.io.writeBytesPerSec)}`;
+    } else if (metrics.ioSupported) {
+      info = 'measuring IO…';
+    }
+
+    if (metrics.mounts.length === 0) {
+      body = <Text color={MUTED}>No mounted filesystems.</Text>;
+    } else {
+      const labelW = Math.min(12, Math.max(...metrics.mounts.map(m => m.mount.length)));
+      const sizes = metrics.mounts.map(m => `${formatBytesCompact(m.used)}/${formatBytesCompact(m.total)}`);
+      const sizeW = Math.max(...sizes.map(s => s.length));
+      // label + " " + meter + " 100%" + "  " + size
+      const showSize = w - labelW - 1 - 5 - 2 - sizeW >= 6;
+      const meterW = Math.max(3, w - labelW - 1 - 5 - (showSize ? 2 + sizeW : 0));
+      const fits = metrics.mounts.length <= h ? metrics.mounts.length : Math.max(0, h - 1);
+      // With room to spare, give each mount a second, dimmed detail line.
+      const detailed = metrics.mounts.length * 2 <= h;
+
+      body = (
         <>
-          <Box>
-            <Text bold> IO:  </Text>
-            <Text color="green">↓ {formatRate(metrics.totalReadBytesPerSec).padEnd(12)}</Text>
-            <Text>  </Text>
-            <Text color="red">↑ {formatRate(metrics.totalWriteBytesPerSec)}</Text>
-          </Box>
-          <Text> </Text>
-          {metrics.mounts.length === 0 ? (
-            <Text color="gray">  No mounted filesystems detected.</Text>
-          ) : (
-            <>
-              <Box>
-                <Text color="cyan" bold> DEVICE         MOUNT        TYPE    USED / TOTAL     USE%</Text>
-              </Box>
-              {metrics.mounts.map((m, i) => (
-                <MountRow key={i} m={m} />
-              ))}
-            </>
+          {metrics.mounts.slice(0, fits).map((m, i) => (
+            <React.Fragment key={m.mount}>
+              <Text wrap="truncate">
+                <Text bold>{fitEnd(m.mount, labelW)} </Text>
+                <Meter percent={m.percent} width={meterW} />
+                <Text>{`${Math.round(m.percent)}%`.padStart(5)}</Text>
+                {showSize && <Text color={MUTED}>  {sizes[i]!.padStart(sizeW)}</Text>}
+              </Text>
+              {detailed && (
+                <Text wrap="truncate" color={MUTED}>
+                  {' '.repeat(labelW + 1)}{formatBytesCompact(m.free)} free · {m.type}{m.fs !== m.mount ? ` · ${m.fs}` : ''}
+                </Text>
+              )}
+            </React.Fragment>
+          ))}
+          {fits < metrics.mounts.length && (
+            <Text color={MUTED}>+{metrics.mounts.length - fits} more</Text>
           )}
         </>
-      )}
-    </Box>
+      );
+    }
+  }
+
+  return (
+    <Panel title="Disk" hotkey="d" info={info} accent={ACCENT.disk} width={width} height={height}>
+      {body}
+    </Panel>
   );
-}
+});

@@ -29,7 +29,7 @@ export interface MetWatchConfig {
   watchedProcesses: WatchedProcess[];
   /**
    * Polling interval in milliseconds.
-   * Minimum: 250ms. Default: 1000ms.
+   * Minimum: 500ms. Default: 2000ms.
    */
   refreshInterval: number;
   /**
@@ -59,9 +59,12 @@ export interface MetWatchConfig {
 /** Resolved config — all fields guaranteed (defaults merged in) */
 export type ResolvedConfig = Required<MetWatchConfig>;
 
+/** Lower bound enforced on refreshInterval by the config loader. */
+export const MIN_REFRESH_INTERVAL_MS = 500;
+
 export const DEFAULT_CONFIG: ResolvedConfig = {
   watchedProcesses: [],
-  refreshInterval:  1000,
+  refreshInterval:  2000,
   maxProcesses:     50,
   managedProcesses: [],
   logScrollback:    500,

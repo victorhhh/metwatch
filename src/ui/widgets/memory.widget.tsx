@@ -1,60 +1,79 @@
 // ---------------------------------------------------------------------------
-// Memory Widget — ink/React
+// Memory Widget
+//
+//   ┌─ Memory ──────────── 31.3 GB ─┐
+//   │ RAM  ████████████░░░░░   71%  │
+//   │ used 22.1G  avail 9.2G        │
+//   │ Swap ██░░░░░░░░░░░░░░░    8%  │  (only when swap exists)
+//   │ ▁▂▂▃▃▃▃▄▄▅▅▅▅▅▅▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │  RAM % history, fills spare rows
+//   └───────────────────────────────┘
 // ---------------------------------------------------------------------------
 
-import React, { useState, useEffect } from 'react';
-import { Box, Text, useStdout } from 'ink';
+import React, { useState, useEffect, useRef } from 'react';
+import { Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
 import { getMemoryMetrics } from '../../core/state-manager.ts';
 import type { MemoryMetrics } from '../../types/metrics.types.ts';
-import { formatBytes, formatPercent, colorPercent } from '../../utils/formatters.ts';
+import { formatBytes, formatBytesCompact } from '../../utils/formatters.ts';
+import { ACCENT, MUTED } from '../theme.ts';
+import { Panel, innerWidth, innerHeight } from '../components/panel.tsx';
+import { AreaChart, Meter } from '../components/charts.tsx';
+import { RingBuffer } from '../components/ring-buffer.ts';
 
-export function MemoryPanel(): React.ReactElement {
-  const { stdout } = useStdout();
-  const [metrics, setMetrics] = useState<MemoryMetrics | null>(getMemoryMetrics);
+const HISTORY = 240;
 
-  useEffect(() => {
-    const unsub = bus.on('metrics:memory:updated', setMetrics);
-    return unsub;
-  }, []);
+interface Props { width: number; height: number }
 
-  const barWidth = Math.max(10, Math.floor((stdout.columns ?? 80) * 0.33) - 22);
-
-  const renderBar = (pct: number): React.ReactElement => {
-    const filled = Math.round((Math.min(100, Math.max(0, pct)) / 100) * barWidth);
-    const empty  = barWidth - filled;
-    const color  = colorPercent(pct);
-    return (
-      <Box flexDirection="row">
-        <Text> {'RAM'.padEnd(8)} </Text>
-        <Text color={color}>{'█'.repeat(filled)}</Text><Text color="gray">{'░'.repeat(empty)}</Text>
-        <Text> </Text>
-        <Text color={color}>{formatPercent(pct)}</Text>
-      </Box>
-    );
-  };
-
+function MeterLine({ label, percent, width }: { label: string; percent: number; width: number }): React.ReactElement {
+  const meterW = Math.max(4, width - 5 - 5);
   return (
-    <Box
-      borderStyle="single"
-      borderColor="magenta"
-      flexDirection="column"
-      flexGrow={1}
-      paddingX={1}
-    >
-      <Text color="magenta" bold> Memory </Text>
-      {metrics === null ? (
-        <Text color="gray"> Collecting…</Text>
-      ) : (
-        <>
-          {renderBar(metrics.percent)}
-          <Text> </Text>
-          <Text> <Text bold>Used  </Text>  : {formatBytes(metrics.used)}</Text>
-          <Text> <Text bold>Free  </Text>  : {formatBytes(metrics.free)}</Text>
-          <Text> <Text bold>Cached</Text>  : {formatBytes(metrics.cached)}</Text>
-          <Text> <Text bold>Total </Text>  : {formatBytes(metrics.total)}</Text>
-        </>
-      )}
-    </Box>
+    <Text wrap="truncate">
+      <Text bold>{label.padEnd(5)}</Text>
+      <Meter percent={percent} width={meterW} />
+      <Text bold>{`${Math.round(percent)}%`.padStart(5)}</Text>
+    </Text>
   );
 }
+
+export const MemoryPanel = React.memo(function MemoryPanel({ width, height }: Props): React.ReactElement {
+  const [metrics, setMetrics] = useState<MemoryMetrics | null>(getMemoryMetrics);
+  const history = useRef(new RingBuffer(HISTORY));
+
+  useEffect(() => bus.on('metrics:memory:updated', (m) => {
+    history.current.push(m.percent);
+    setMetrics(m);
+  }), []);
+
+  const w = innerWidth(width);
+  const h = innerHeight(height);
+
+  let body: React.ReactNode = <Text color={MUTED}>Collecting…</Text>;
+  if (metrics !== null) {
+    const hasSwap = metrics.swapTotal > 0;
+    const swapPct = hasSwap ? (metrics.swapUsed / metrics.swapTotal) * 100 : 0;
+    const detail = [
+      `used ${formatBytesCompact(metrics.used)}`,
+      `avail ${formatBytesCompact(metrics.free)}`,
+      ...(metrics.cached > 0 ? [`cache ${formatBytesCompact(metrics.cached)}`] : []),
+    ].join('  ');
+    const textRows = 2 + (hasSwap ? 1 : 0);
+    const chartRows = Math.max(0, h - textRows);
+
+    body = (
+      <>
+        <MeterLine label="RAM" percent={metrics.percent} width={w} />
+        <Text wrap="truncate" color={MUTED}>{detail}</Text>
+        {hasSwap && <MeterLine label="Swap" percent={swapPct} width={w} />}
+        {chartRows > 0 && (
+          <AreaChart values={history.current.last(w)} width={w} height={chartRows} max={100} color={ACCENT.memory} />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <Panel title="Memory" info={metrics ? formatBytes(metrics.total) : undefined} accent={ACCENT.memory} width={width} height={height}>
+      {body}
+    </Panel>
+  );
+});

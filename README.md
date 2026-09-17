@@ -14,15 +14,15 @@
 
 ## Features
 
-- **CPU panel** — overall usage percentage + per-core bars, color-coded by load
+- **CPU panel** — total load with history + per-core grid that adapts to the panel size
 - **Memory panel** — RAM used / free / cached / total with visual gauge
-- **Disk panel** — per-mount usage bars with read/write IO rates
-- **Network panel** — realtime RX/TX throughput sparkline (last 60 s) + per-interface stats
-- **Process table** — all system processes sorted by CPU or memory; dual-mode (All / Watched); viewport-capped (no terminal scroll)
+- **Disk panel** — per-mount usage bars with read/write IO rates (IO rates not available on Windows)
+- **Network panel** — mirrored RX/TX history chart + active interface rates
+- **Process table** — sortable, filterable (`/`), All / Watched modes, managed processes highlighted with status
 - **Managed processes** — launch scripts with `mw start`, get auto-restart with exponential back-off
-- **Runtime metrics** — Node.js / Bun heap, RSS, event-loop lag and GC stats via Chrome DevTools Protocol
+- **Runtime metrics** — Node.js / Bun heap, RSS, event-loop lag and estimated GC activity via the inspector protocol (opt-in with `--inspect`)
 - **Log streaming** — stdout/stderr of managed processes buffered and displayed in the Logs panel
-- **Collapsible panels** — toggle any panel on/off with a single key to reclaim screen space
+- **Responsive layout** — panels size to the terminal exactly; toggle panels with a single key
 - **Config file** — define watched processes and refresh interval in `metwatch.config.json`
 
 ---
@@ -129,6 +129,7 @@ mw start <file> [options]
 | `--no-restart` | Disable auto-restart on crash | auto-restart enabled |
 | `--cwd <dir>` | Working directory for the child process | `process.cwd()` |
 | `--env KEY=VALUE` | Set an environment variable (repeatable) | — |
+| `--inspect` | Start Node/Bun with `--inspect=0` so the Runtime panel can show heap / event-loop metrics. Opens a debugger port on localhost. | off |
 
 **Examples:**
 
@@ -147,13 +148,18 @@ mw start ./dist/server --no-restart
 
 # Override the runtime explicitly
 mw start main.ts --runtime tsx
+
+# Show heap and event-loop lag in the Runtime panel
+mw start server.ts --inspect
 ```
 
 ---
 
 ### `mw list`
 
-Print the current state of all managed processes to stdout.
+`mw list`, `mw logs` and `mw stop` talk to a MetWatch instance already running in another terminal (`mw` or `mw start`) over a local named pipe (Windows) or unix socket (macOS/Linux). Only one instance per user answers these commands.
+
+Print the live state of the running instance's managed processes. If no instance is running, the definitions from `metwatch.config.json` are listed instead.
 
 ```bash
 mw list
@@ -162,16 +168,16 @@ mw list
 **Example output:**
 
 ```
-NAME     PID    STATUS    RESTARTS  UPTIME
-api      12345  running   0         2m 34s
-worker   12346  stopped   2         —
+NAME      STATUS    PID     RESTARTS  UPTIME   COMMAND
+api       running   12345   0         2m 34s   bun run api.ts
+worker    stopped   -       2         -        node worker.js
 ```
 
 ---
 
 ### `mw logs <name>`
 
-Print buffered stdout/stderr for a managed process.
+Print buffered stdout/stderr for a managed process of the running instance.
 
 ```bash
 mw logs <name> [options]
@@ -182,7 +188,7 @@ mw logs <name> [options]
 | Flag | Description | Default |
 |---|---|---|
 | `--follow`, `-f` | Tail live output (Ctrl+C to exit) | off |
-| `--lines <n>` | Number of lines to show | 50 |
+| `--lines <n>`, `-n <n>` | Number of lines to show | 50 |
 
 **Examples:**
 
@@ -201,7 +207,7 @@ mw logs api --lines 200
 
 ### `mw stop <name|all>`
 
-Gracefully stop a managed process with `SIGTERM`.
+Gracefully stop a managed process of the running instance with `SIGTERM`. It is not auto-restarted; the dashboard keeps running.
 
 ```bash
 mw stop <name>   # stop a specific process
@@ -219,7 +225,7 @@ mw stop all
 
 ## Configuration
 
-MetWatch reads `metwatch.config.json` from the current working directory at startup. If the file is not found, built-in defaults are used. Bad JSON falls back to defaults without crashing.
+MetWatch reads `metwatch.config.json` from the current working directory at startup. If the file is not found, built-in defaults are used. Bad JSON or invalid fields fall back to defaults and print a warning, without crashing.
 
 ```json
 {
@@ -240,57 +246,67 @@ MetWatch reads `metwatch.config.json` from the current working directory at star
 | `watchedProcesses` | `array` | `[]` | Processes to highlight in Watched mode |
 | `watchedProcesses[].name` | `string` | — | Substring matched against process name (case-insensitive) |
 | `watchedProcesses[].label` | `string` | same as `name` | Display label in the Watched view |
-| `refreshInterval` | `number` (ms) | `1000` | Poll interval — minimum `250` ms |
-| `maxProcesses` | `number` | `50` | Max processes shown in the All view (sorted by CPU desc) |
+| `refreshInterval` | `number` (ms) | `2000` | CPU/memory poll interval — minimum `500` ms. Network polls at least every 2 s, disk every 3 s, the process list at 2× this interval. |
+| `maxProcesses` | `number` | `50` | Top processes kept by CPU **and** by memory (so both sort orders are meaningful) |
+| `managedProcesses` | `array` | `[]` | Processes to launch on startup: `{ "name", "command", "args"?, "autoRestart"?, "cwd"?, "env"?, "inspect"? }` |
+| `logScrollback` | `number` | `500` | Log lines kept per managed process |
+| `panels` | `object` | all `true` | Initial panel visibility, e.g. `{ "disk": false }` |
 
 ---
 
 ## Dashboard Panels
 
+The layout adapts to the terminal size: every panel is sized to fit exactly, the Network/Runtime row is hidden on short terminals so the process table stays usable, Runtime only appears when a managed process uses `--inspect`, and Logs only when there are managed processes.
+
 | Panel | Toggle key | What it shows |
 |---|---|---|
-| **CPU** | always on | Overall CPU% + per-core bars colored by load |
-| **Memory** | always on | RAM used / free / cached / total with gauge |
-| **Disk** | `d` | Per-mount usage bars + read/write IO rates (MB/s) |
-| **Network** | `n` | Per-interface RX/TX rates + 60-second throughput sparkline |
-| **Runtime** | `R` | Heap, RSS, event-loop lag, GC stats for managed processes |
-| **Processes** | `p` | Scrollable process table — All or Watched mode |
-| **Logs** | `l` (focus) | Buffered stdout/stderr of managed processes |
+| **Header** | — | Host, OS, uptime, thread count, RAM, process count, live CPU/memory %, clock |
+| **CPU** | always on | Total load meter + history sparkline; per-core grid (meters, compact cells or blocks depending on space) |
+| **Memory** | always on | RAM meter, used/available (and cache/swap when available), usage history chart |
+| **Disk** | `d` | Per-mount usage meter, used/total, free space and filesystem; read/write rates in the title (n/a on Windows) |
+| **Network** | `n` | Total ↓RX / ↑TX, active interfaces, mirrored history chart (download up, upload down, one scale) |
+| **Runtime** | `R` | One row per inspected Node/Bun process: heap meter, heap used/total, RSS, event-loop lag, GC estimate |
+| **Processes** | `p` | Sortable, filterable table; managed processes show their name and status badge |
+| **Logs** | `l` / `Tab` (focus) | Interleaved stdout/stderr of managed processes, colored per process, with scroll-back |
+| **Footer** | — | Key hints for the focused panel, confirmations and status messages |
+
+Colors: green / yellow / red always mean load level and are shown next to the number; RX/TX and per-process colors use cyan/magenta/blue so they never read as warnings.
 
 ---
 
 ## Keyboard Shortcuts
+
+Press `?` inside MetWatch for the same list.
 
 ### Global
 
 | Key | Action |
 |---|---|
 | `q` / `Ctrl+C` | Quit MetWatch |
-| `?` | Toggle keybindings help overlay |
-
-### Panel toggles
-
-| Key | Action |
-|---|---|
-| `d` | Toggle Disk panel |
-| `n` | Toggle Network panel |
-| `R` | Toggle Runtime panel |
-| `p` | Toggle Process panel |
-| `l` | Focus / toggle Logs panel |
+| `?` | Toggle help overlay |
+| `Tab` | Switch focus between Processes and Logs |
+| `l` / `Esc` | Focus Logs / back to Processes (Esc also clears the filter) |
+| `d` `n` `R` `p` | Toggle Disk / Network / Runtime / Processes panel |
 
 ### Process table
 
 | Key | Action |
 |---|---|
-| `a` | All processes mode |
-| `f` | Watched processes mode (from config) |
-| `c` | Sort by CPU usage |
-| `m` | Sort by memory usage |
-| `↑` / `k` | Move selection up |
-| `↓` / `j` | Move selection down |
-| `K` (Shift+k) | Kill selected process (confirm dialog) |
-| `r` | Restart selected managed process |
-| `s` | Stop selected managed process |
+| `↑` `↓` / `k` `j` | Move selection (it follows the process when the list re-sorts) |
+| `PgUp` `PgDn` / `g` `G` | Page / jump to top or bottom |
+| `/` | Filter by name, command, managed name or PID prefix (`Enter` keeps, `Esc` clears) |
+| `c` / `m` / `o` | Sort by CPU / memory / cycle CPU → MEM → NAME → PID |
+| `a` / `f` | All processes / watched processes (config + managed) |
+| `K` (Shift+k) | Kill selected process (confirm with `y`) |
+| `r` / `s` | Restart / stop selected managed process |
+
+### Logs (when focused)
+
+| Key | Action |
+|---|---|
+| `↑` `↓` / `PgUp` `PgDn` | Scroll back (pauses following) |
+| `G` / `End` | Resume following new output |
+| `←` `→` | Show all processes or one at a time |
 
 ---
 
@@ -303,7 +319,7 @@ Contributions are welcome! Here is how to get started:
 3. **Create a branch**: `git checkout -b feat/my-feature`
 4. **Install dependencies**: `bun install`
 5. **Make your changes** following the conventions below
-6. **Typecheck**: `bun run typecheck` — must exit with 0 errors before opening a PR
+6. **Typecheck & test**: `bun run typecheck` must exit with 0 errors and `bun test` must pass before opening a PR
 7. **Open a Pull Request** against `main` on [victorhhh/metwatch](https://github.com/victorhhh/metwatch/pulls)
 
 > **Note:** All pull requests are reviewed and merged exclusively by the maintainer ([@elhuguito](https://github.com/victorhhh)). Submitting a PR does not guarantee acceptance, but all contributions are genuinely appreciated and reviewed.

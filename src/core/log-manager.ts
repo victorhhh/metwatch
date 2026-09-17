@@ -15,7 +15,7 @@
 
 import { bus } from './event-bus.ts';
 
-interface LogLine {
+export interface LogLine {
   id:        string;
   stream:    'stdout' | 'stderr';
   line:      string;

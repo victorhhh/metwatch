@@ -24,13 +24,42 @@
 // ---------------------------------------------------------------------------
 
 import { spawn } from 'child_process';
+import { basename, extname } from 'path';
 import type { ChildProcess } from 'child_process';
 import { bus } from './event-bus.ts';
+import { createLineSplitter } from '../utils/line-splitter.ts';
 import type { ManagedProcess, ManagedProcessDef } from '../types/managed-process.types.ts';
 
 const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 const STABLE_UPTIME_MS = 10_000; // reset back-off counter after this many ms uptime
 const MAX_BACKOFF_MS   = 30_000;
+
+const INSPECTABLE_RUNTIMES = new Set(['node', 'bun']);
+
+/**
+ * Consecutive-crash attempt number after a crash: resets to 1 when the run
+ * that just ended was stable, otherwise increments. Exported for tests.
+ */
+export function nextBackoffAttempt(prevAttempt: number, uptimeMs: number): number {
+  return uptimeMs >= STABLE_UPTIME_MS ? 1 : prevAttempt + 1;
+}
+
+/** Delay before restart attempt `attempt` (1-based). Exported for tests. */
+export function computeBackoffDelay(attempt: number): number {
+  const stepIndex = Math.min(Math.max(1, attempt) - 1, BACKOFF_STEPS_MS.length - 1);
+  return Math.min(BACKOFF_STEPS_MS[stepIndex] ?? MAX_BACKOFF_MS, MAX_BACKOFF_MS);
+}
+
+/**
+ * Arguments to spawn a managed process with. Adds `--inspect=0` for Node/Bun
+ * when the def opts in, so the Runtime panel can attach. Exported for tests.
+ */
+export function buildSpawnArgs(def: Pick<ManagedProcessDef, 'command' | 'args' | 'inspect'>): string[] {
+  const runtime = basename(def.command, extname(def.command)).toLowerCase();
+  if (!def.inspect || !INSPECTABLE_RUNTIMES.has(runtime)) return [...def.args];
+  if (def.args.some(a => a.startsWith('--inspect'))) return [...def.args];
+  return ['--inspect=0', ...def.args];
+}
 
 // ── Internal per-process state ─────────────────────────────────────────────
 
@@ -42,6 +71,8 @@ interface ProcessEntry {
   intentional: boolean;
   /** Timestamp the current run started (for stability check) */
   runStart: number | null;
+  /** Consecutive crashes without a stable run in between (drives back-off) */
+  backoffAttempt: number;
 }
 
 // ── Launcher handle returned to callers ───────────────────────────────────
@@ -81,6 +112,7 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       backoffTimer: null,
       intentional: false,
       runStart: null,
+      backoffAttempt: 0,
     });
   }
 
@@ -93,7 +125,7 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
   function spawnProcess(entry: ProcessEntry): void {
     const { state } = entry;
 
-    const child = spawn(state.command, state.args, {
+    const child = spawn(state.command, buildSpawnArgs(state), {
       cwd: state.cwd ?? process.cwd(),
       env: { ...process.env, ...(state.env ?? {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -111,42 +143,31 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
     bus.emit('managed:started', { id: state.name, pid: state.pid ?? 0 });
     bus.emit('log:stream:started', { id: state.name, pid: state.pid ?? 0 });
 
-    // ── Stream stdout ──────────────────────────────────────────────────
+    // ── Stream stdout / stderr ─────────────────────────────────────────
+
+    const emitLine = (stream: 'stdout' | 'stderr') => (line: string): void => {
+      bus.emit('log:line', { id: state.name, stream, line, timestamp: Date.now() });
+    };
+    const stdoutLines = createLineSplitter(emitLine('stdout'));
+    const stderrLines = createLineSplitter(emitLine('stderr'));
 
     child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) {
-        if (line.trim()) {
-          bus.emit('log:line', {
-            id: state.name,
-            stream: 'stdout',
-            line,
-            timestamp: Date.now(),
-          });
-        }
-      }
-    });
-
-    // ── Stream stderr ──────────────────────────────────────────────────
-
+    child.stdout?.on('data', (chunk: string) => stdoutLines.push(chunk));
     child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) {
-        if (line.trim()) {
-          bus.emit('log:line', {
-            id: state.name,
-            stream: 'stderr',
-            line,
-            timestamp: Date.now(),
-          });
-        }
-      }
-    });
+    child.stderr?.on('data', (chunk: string) => stderrLines.push(chunk));
 
     // ── Exit handler ───────────────────────────────────────────────────
 
+    child.on('error', (err) => {
+      // Spawn failure (e.g. command not found). 'exit' may not follow.
+      bus.emit('log:line', { id: state.name, stream: 'stderr', line: `spawn error: ${err.message}`, timestamp: Date.now() });
+    });
+
     child.on('exit', (code, signal) => {
+      stdoutLines.flush();
+      stderrLines.flush();
       const exitCode = code ?? (signal ? 1 : 0);
+      const uptimeMs = entry.runStart !== null ? Date.now() - entry.runStart : 0;
       state.exitCode = exitCode;
       entry.child    = null;
       entry.runStart = null;
@@ -171,24 +192,17 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       });
 
       if (state.autoRestart) {
-        scheduleRestart(entry);
+        scheduleRestart(entry, uptimeMs);
       }
     });
   }
 
   // ── Back-off restart scheduler ─────────────────────────────────────────
 
-  function scheduleRestart(entry: ProcessEntry): void {
+  function scheduleRestart(entry: ProcessEntry, uptimeMs: number): void {
     const { state } = entry;
-
-    // Check if previous run was stable → reset back-off
-    const uptime = entry.runStart ? Date.now() - entry.runStart : 0;
-    if (uptime >= STABLE_UPTIME_MS) {
-      state.restarts = 1; // keep count but reset delay
-    }
-
-    const stepIndex = Math.min(state.restarts - 1, BACKOFF_STEPS_MS.length - 1);
-    const delayMs   = Math.min(BACKOFF_STEPS_MS[stepIndex] ?? MAX_BACKOFF_MS, MAX_BACKOFF_MS);
+    entry.backoffAttempt = nextBackoffAttempt(entry.backoffAttempt, uptimeMs);
+    const delayMs = computeBackoffDelay(entry.backoffAttempt);
 
     state.status = 'restarting';
 

@@ -1,165 +1,254 @@
 // ---------------------------------------------------------------------------
-// App — Top-level ink/React component
+// App — top-level Ink component
 //
 // Owns:
-//   - Panel visibility state (collapsible layout)
-//   - Global keyboard bindings (q, ?, d, n, R, p, l)
-//   - Help overlay
-//   - Focus management (process table vs logs panel)
+//   - Layout: every panel gets an explicit size from computeLayout()
+//   - Panel visibility (shared with managers so hidden panels aren't polled)
+//   - Focus (processes ⇄ logs) and input modes (normal / filter / confirm kill / help)
+//   - Footer: context key hints, or a transient message / confirmation prompt
+//
+// Input routing: every widget's useInput receives every key, so widgets only
+// act while their `active` prop is true. App handles global keys in 'normal'
+// mode and captures all keys while a modal mode is open.
 // ---------------------------------------------------------------------------
 
-import React, { useState, useCallback } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import { Box, useInput, useApp, useStdout } from 'ink';
+import { bus } from '../core/event-bus.ts';
 import type { ResolvedConfig } from '../types/config.types.ts';
+import type { ProcessInfo } from '../types/process.types.ts';
 import type { LauncherHandle } from '../core/launcher.ts';
 import type { LogManagerHandle } from '../core/log-manager.ts';
+import { computeLayout } from './layout.ts';
+import type { InkColor } from './theme.ts';
+import { Header, Footer, HelpOverlay, type HostInfo, type Hint } from './components/chrome.tsx';
 import { CpuPanel }          from './widgets/cpu.widget.tsx';
 import { MemoryPanel }       from './widgets/memory.widget.tsx';
 import { DiskPanel }         from './widgets/disk.widget.tsx';
 import { NetworkPanel }      from './widgets/network.widget.tsx';
 import { RuntimePanel }      from './widgets/runtime.widget.tsx';
-import { ProcessTablePanel } from './widgets/process-table.widget.tsx';
+import { ProcessTablePanel, type FlashTone } from './widgets/process-table.widget.tsx';
 import { LogsPanel }         from './widgets/logs.widget.tsx';
 
+export type PanelVisibility = Record<'cpu' | 'memory' | 'disk' | 'network' | 'runtime' | 'processes' | 'logs', boolean>;
+
 interface AppProps {
-  config:     ResolvedConfig;
-  launcher:   LauncherHandle | null;
-  logManager: LogManagerHandle | null;
-  onQuit:     () => void;
+  config:          ResolvedConfig;
+  launcher:        LauncherHandle | null;
+  logManager:      LogManagerHandle | null;
+  host:            HostInfo;
+  onQuit:          () => void;
+  /** Shared visibility state — mutated here, read by managers to skip hidden panels */
+  panelVisibility: PanelVisibility;
 }
 
-type FocusTarget = 'processes' | 'logs';
+type Focus = 'processes' | 'logs';
+type Mode =
+  | { kind: 'normal' }
+  | { kind: 'filter' }
+  | { kind: 'confirmKill'; proc: ProcessInfo }
+  | { kind: 'help' };
 
-const HELP_CONTENT = `
-  Navigation
-  ↑ / k       Move process selection up
-  ↓ / j       Move process selection down
+const NULL_LOG_MANAGER: LogManagerHandle = {
+  getLines:    () => [],
+  getAllLines: () => [],
+  clearLines:  () => undefined,
+  destroy:     () => undefined,
+};
 
-  View
-  a           Process table: All mode
-  f           Process table: Watched mode
-  c / m       Sort by CPU / Memory
+const TONE_COLOR: Record<FlashTone, InkColor> = { info: 'cyan', success: 'green', error: 'red' };
 
-  Panel Toggles
-  d           Toggle Disk panel
-  n           Toggle Network panel
-  R           Toggle Runtime panel
-  p           Toggle Process panel
-
-  Actions
-  K           Kill selected process
-  r           Restart managed process
-  s           Stop managed process
-  l           Focus log panel
-  Escape      Unfocus log panel
-  q / Ctrl+C  Quit
-  ?           Close this help
-`.trim();
-
-export function App({ config, launcher, logManager, onQuit }: AppProps): React.ReactElement {
+export function App({ config, launcher, logManager, host, onQuit, panelVisibility }: AppProps): React.ReactElement {
   const { exit } = useApp();
-  const panels = config.panels;
+  const { stdout } = useStdout();
 
-  const [visible, setVisible] = useState({
-    disk:      panels.disk      !== false,
-    network:   panels.network   !== false,
-    runtime:   panels.runtime   !== false,
-    processes: panels.processes !== false,
-    logs:      panels.logs      !== false,
-  });
+  const [size, setSize] = useState(() => ({ cols: stdout.columns ?? 80, rows: stdout.rows ?? 24 }));
+  const [visible, setVisible] = useState<PanelVisibility>(() => ({ ...panelVisibility }));
+  const [focus, setFocus] = useState<Focus>('processes');
+  const [mode, setMode] = useState<Mode>({ kind: 'normal' });
+  const [filter, setFilter] = useState('');
+  const [flash, setFlash] = useState<{ text: string; color: InkColor } | null>(null);
 
-  const [showHelp, setShowHelp]     = useState(false);
-  const [focused, setFocused]       = useState<FocusTarget>('processes');
+  useEffect(() => {
+    const onResize = (): void => setSize({ cols: stdout.columns ?? 80, rows: stdout.rows ?? 24 });
+    stdout.on('resize', onResize);
+    return () => { stdout.off('resize', onResize); };
+  }, [stdout]);
 
-  const toggle = useCallback((key: keyof typeof visible): void => {
-    setVisible(v => ({ ...v, [key]: !v[key] }));
+  // Stable identities so memoized panels don't re-render / re-subscribe on every App render
+  const managedDefs = useMemo(() => launcher?.getAll() ?? [], [launcher]);
+  const managedNames = useMemo(() => new Set(managedDefs.map(p => p.name)), [managedDefs]);
+  const sources = useMemo(() => managedDefs.map(p => p.name), [managedDefs]);
+  const hasInspect = useMemo(() => managedDefs.some(p => p.inspect), [managedDefs]);
+  const findManaged = useCallback(
+    (pid: number) => launcher?.getAll().find(p => p.pid === pid && p.status !== 'stopped'),
+    [launcher],
+  );
+
+  const showFlash = useCallback((text: string, tone: FlashTone): void => {
+    setFlash({ text, color: TONE_COLOR[tone] });
   }, []);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 3000);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  useEffect(() => bus.on('process:kill:result', ({ pid, success, error }) => {
+    showFlash(success ? `Process ${pid} terminated.` : `Kill failed for ${pid}: ${error ?? 'unknown error'}`, success ? 'success' : 'error');
+  }), [showFlash]);
+
+  const onKillRequest = useCallback((proc: ProcessInfo) => setMode({ kind: 'confirmKill', proc }), []);
+
+  const toggle = useCallback((key: keyof PanelVisibility): void => {
+    setVisible(v => {
+      const next = { ...v, [key]: !v[key] };
+      // Mutate shared state so managers skip polling for hidden panels
+      panelVisibility[key] = next[key];
+      return next;
+    });
+  }, [panelVisibility]);
 
   const quit = useCallback((): void => {
     onQuit();
     exit();
   }, [onQuit, exit]);
 
+  const hasLogs = sources.length > 0;
+  const show = {
+    disk:      visible.disk,
+    network:   visible.network,
+    runtime:   visible.runtime && hasInspect,
+    processes: visible.processes,
+    logs:      visible.logs && hasLogs,
+  };
+  const effectiveFocus: Focus = !show.logs ? 'processes' : !show.processes ? 'logs' : focus;
+
   useInput((input, key) => {
-    if (key.ctrl && input === 'c') { quit(); return; }
-    if (input === 'q') { quit(); return; }
-    if (input === '?') { setShowHelp(s => !s); return; }
-    if (input === 'd') { toggle('disk');      return; }
-    if (input === 'n') { toggle('network');   return; }
-    if (input === 'R') { toggle('runtime');   return; }
-    if (input === 'p') { toggle('processes'); return; }
-    if (input === 'l') { setFocused('logs');  return; }
-    if (key.escape && focused === 'logs') { setFocused('processes'); return; }
+    if (key.ctrl && input === 'c') return quit();
+
+    switch (mode.kind) {
+      case 'help':
+        if (input === '?' || input === 'q' || key.escape || key.return) setMode({ kind: 'normal' });
+        return;
+
+      case 'confirmKill':
+        if (input.toLowerCase() === 'y') {
+          bus.emit('process:kill:requested', { pid: mode.proc.pid });
+          showFlash(`Sending SIGTERM to ${mode.proc.name} (${mode.proc.pid})…`, 'info');
+        }
+        setMode({ kind: 'normal' });
+        return;
+
+      case 'filter':
+        if (key.escape) { setFilter(''); setMode({ kind: 'normal' }); return; }
+        if (key.return) { setMode({ kind: 'normal' }); return; }
+        if (key.backspace || key.delete) { setFilter(f => f.slice(0, -1)); return; }
+        if (input && !key.ctrl && !key.meta && !key.tab && !key.upArrow && !key.downArrow) {
+          setFilter(f => (f + input).slice(0, 40));
+        }
+        return;
+
+      case 'normal':
+        if (input === 'q') return quit();
+        if (input === '?') return setMode({ kind: 'help' });
+        if (key.tab && show.logs && show.processes) return setFocus(f => (f === 'processes' ? 'logs' : 'processes'));
+        if (input === 'l' && show.logs) return setFocus('logs');
+        if (key.escape) {
+          if (filter !== '' && effectiveFocus === 'processes') return setFilter('');
+          return setFocus('processes');
+        }
+        if (input === '/' && show.processes) {
+          setFocus('processes');
+          return setMode({ kind: 'filter' });
+        }
+        if (input === 'd') return toggle('disk');
+        if (input === 'n') return toggle('network');
+        if (input === 'R') {
+          if (!hasInspect) return showFlash('Runtime panel needs managed processes started with --inspect', 'info');
+          return toggle('runtime');
+        }
+        if (input === 'p') return toggle('processes');
+        return;
+    }
   });
 
-  const managedNames = new Set<string>(launcher ? launcher.getAll().map(p => p.name) : []);
-  const getManagedById = (id: string) => launcher?.get(id);
+  const layout = computeLayout({ cols: size.cols, rows: size.rows, show });
+  const normal = mode.kind === 'normal';
 
-  const nullLogManager: LogManagerHandle = {
-    getLines:   () => [],
-    getAllLines: () => [],
-    clearLines: () => undefined,
-    destroy:    () => undefined,
-  };
+  // ── Footer content ────────────────────────────────────────────────────────
+  let message: { text: string; color: InkColor } | null = flash;
+  let hints: Hint[];
+  if (mode.kind === 'confirmKill') {
+    message = { text: `Kill ${mode.proc.name} (PID ${mode.proc.pid})?  y = yes, any other key = cancel`, color: 'red' };
+    hints = [];
+  } else if (mode.kind === 'filter') {
+    message = null;
+    hints = [{ key: `/${filter}▏`, label: 'type to filter' }, { key: 'Enter', label: 'keep' }, { key: 'Esc', label: 'clear' }];
+  } else if (mode.kind === 'help') {
+    hints = [{ key: 'Esc', label: 'close help' }];
+  } else if (effectiveFocus === 'logs') {
+    hints = [
+      { key: '↑↓', label: 'scroll' }, { key: 'G', label: 'follow' }, { key: '←→', label: 'source' },
+      { key: 'Tab', label: 'processes' }, { key: '?', label: 'help' }, { key: 'q', label: 'quit' },
+    ];
+  } else {
+    hints = [
+      { key: '↑↓', label: 'select' }, { key: '/', label: 'filter' }, { key: 'c m o', label: 'sort' },
+      { key: 'a f', label: 'all/watched' }, { key: 'K', label: 'kill' },
+      ...(managedNames.size > 0 ? [{ key: 'r s', label: 'restart/stop' }] : []),
+      ...(show.logs ? [{ key: 'Tab', label: 'logs' }] : []),
+      { key: '?', label: 'help' }, { key: 'q', label: 'quit' },
+    ];
+  }
 
   return (
-    <Box flexDirection="column" width="100%" height="100%">
-      {/* Row A: CPU + Memory + (Disk) — fixed height ~20% */}
-      <Box flexDirection="row" height="20%" flexShrink={0}>
-        <CpuPanel />
-        <MemoryPanel />
-        {visible.disk && <DiskPanel />}
+    <Box flexDirection="column" width={layout.cols} height={size.rows}>
+      <Header host={host} width={layout.cols} managedCount={managedNames.size} />
+
+      <Box flexDirection="row" height={layout.top.height} flexShrink={0}>
+        <CpuPanel width={layout.top.cpu} height={layout.top.height} />
+        <MemoryPanel width={layout.top.memory} height={layout.top.height} />
+        {show.disk && <DiskPanel width={layout.top.disk} height={layout.top.height} />}
       </Box>
 
-      {/* Row B: Network + Runtime — ~24% if either visible */}
-      {(visible.network || visible.runtime) && (
-        <Box flexDirection="row" height="24%" flexShrink={0}>
-          {visible.network && <NetworkPanel />}
-          {visible.runtime && <RuntimePanel />}
+      {layout.middle.height > 0 && (
+        <Box flexDirection="row" height={layout.middle.height} flexShrink={0}>
+          {layout.middle.network > 0 && <NetworkPanel width={layout.middle.network} height={layout.middle.height} />}
+          {layout.middle.runtime > 0 && <RuntimePanel width={layout.middle.runtime} height={layout.middle.height} />}
         </Box>
       )}
 
-      {/* Row C + D: Processes + Logs — share remaining space */}
-      <Box flexDirection="column" flexGrow={1}>
-        {visible.processes && (
-          <Box height={visible.logs ? "55%" : "100%"}>
-            <ProcessTablePanel
-              config={config}
-              getManagedById={getManagedById}
-              managedNames={managedNames}
-              isFocused={focused === 'processes'}
-            />
-          </Box>
-        )}
-        {visible.logs && (
-          <Box height={visible.processes ? "45%" : "100%"}>
-            <LogsPanel
-              logManager={logManager ?? nullLogManager}
-              processCount={managedNames.size}
-              isFocused={focused === 'logs'}
-            />
-          </Box>
-        )}
-      </Box>
-
-      {/* Help overlay */}
-      {showHelp && (
-        <Box
-          position="absolute"
-          borderStyle="single"
-          borderColor="white"
-          flexDirection="column"
-          paddingX={2}
-          paddingY={1}
-          width={54}
-        >
-          <Text bold> MetWatch — Keybindings </Text>
-          <Text> </Text>
-          {HELP_CONTENT.split('\n').map((line, i) => (
-            <Text key={i}>{line}</Text>
-          ))}
-        </Box>
+      {layout.processes > 0 && (
+        <ProcessTablePanel
+          config={config}
+          width={layout.cols}
+          height={layout.processes}
+          focused={effectiveFocus === 'processes'}
+          active={normal && effectiveFocus === 'processes'}
+          filter={filter}
+          findManaged={findManaged}
+          hasManaged={managedNames.size > 0}
+          onKillRequest={onKillRequest}
+          onFlash={showFlash}
+        />
       )}
+
+      {layout.logs > 0 && (
+        <LogsPanel
+          logManager={logManager ?? NULL_LOG_MANAGER}
+          sources={sources}
+          width={layout.cols}
+          height={layout.logs}
+          focused={effectiveFocus === 'logs'}
+          active={normal && effectiveFocus === 'logs'}
+        />
+      )}
+
+      <Footer width={layout.cols} hints={hints} message={message} />
+
+      {mode.kind === 'help' && <HelpOverlay width={layout.cols} height={size.rows} />}
     </Box>
   );
 }

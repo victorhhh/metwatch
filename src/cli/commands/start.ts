@@ -40,6 +40,7 @@ interface StartOptions {
   name:       string;
   runtime:    string | null;
   autoRestart: boolean;
+  inspect:    boolean;
   cwd:        string;
   env:        Record<string, string>;
 }
@@ -57,6 +58,7 @@ function parseStartArgs(argv: string[]): StartOptions | null {
   let name        = basename(file, extname(file));
   let runtime: string | null = null;
   let autoRestart = true;
+  let inspect     = false;
   let cwd         = process.cwd();
   const env: Record<string, string> = {};
 
@@ -68,6 +70,8 @@ function parseStartArgs(argv: string[]): StartOptions | null {
       runtime = rest[++i] ?? null;
     } else if (arg === '--no-restart') {
       autoRestart = false;
+    } else if (arg === '--inspect') {
+      inspect = true;
     } else if (arg === '--cwd') {
       cwd = resolve(rest[++i] ?? process.cwd());
     } else if (arg === '--env') {
@@ -89,7 +93,7 @@ function parseStartArgs(argv: string[]): StartOptions | null {
     }
   }
 
-  return { file: absFile, name, runtime, autoRestart, cwd, env };
+  return { file: absFile, name, runtime, autoRestart, inspect, cwd, env };
 }
 
 export async function runStart(argv: string[]): Promise<void> {
@@ -116,6 +120,7 @@ export async function runStart(argv: string[]): Promise<void> {
     command,
     args,
     autoRestart: opts.autoRestart,
+    inspect:     opts.inspect,
     cwd:         opts.cwd,
     env:         Object.keys(opts.env).length > 0 ? opts.env : undefined,
   };

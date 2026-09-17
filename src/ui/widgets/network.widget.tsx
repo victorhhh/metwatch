@@ -1,125 +1,116 @@
 // ---------------------------------------------------------------------------
-// Network Widget — ink/React
+// Network Widget
+//
+//   ┌─ Network [n] ─────────────────────────────────── peak 1.2 MB/s ─┐
+//   │ ↓ RX   4.3 KB/s   │ ▁▂▅▇▅▂          ▂▃                          │
+//   │ ↑ TX  14.4 KB/s   │ ────────────────────────────────────────────│
+//   │                   │ ▀▀▔       ▀█▀                                │
+//   │ Wi-Fi  ↓4.3K ↑14K │                                              │
+//   └──────────────────────────────────────────────────────────────────┘
+//
+// One magnitude scale for both directions: download grows up, upload grows
+// down. Series colors come from theme SERIES (not status green/red); the
+// ↓/↑ glyphs keep identity readable without color.
 // ---------------------------------------------------------------------------
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Box, Text, useStdout } from 'ink';
+import { Box, Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
 import { getNetworkMetrics } from '../../core/state-manager.ts';
-import type { NetworkMetrics, NetworkInterface } from '../../types/metrics.types.ts';
-import { truncate } from '../../utils/formatters.ts';
-import { Sparkline, RingBuffer } from './sparkline.tsx';
+import type { NetworkMetrics } from '../../types/metrics.types.ts';
+import { fitEnd, formatBytesCompact, formatRate } from '../../utils/formatters.ts';
+import { ACCENT, MUTED, SERIES } from '../theme.ts';
+import { Panel, innerWidth, innerHeight } from '../components/panel.tsx';
+import { MirrorChart } from '../components/charts.tsx';
+import { RingBuffer } from '../components/ring-buffer.ts';
 
-const HISTORY_LEN = 60;
+const HISTORY = 240;
+const SIDE_W = 24;
 
-function fmtRate(bps: number): string {
-  if (bps < 1024)          return `${bps.toFixed(0)} B/s`;
-  if (bps < 1_048_576)     return `${(bps / 1024).toFixed(1)} KB/s`;
-  if (bps < 1_073_741_824) return `${(bps / 1_048_576).toFixed(1)} MB/s`;
-  return `${(bps / 1_073_741_824).toFixed(1)} GB/s`;
-}
+interface Props { width: number; height: number }
 
-function IfaceRow({ iface }: { iface: NetworkInterface }): React.ReactElement {
-  const stateColor = iface.operstate === 'up' ? 'green' : iface.operstate === 'down' ? 'red' : 'gray';
-  const stateChar  = iface.operstate === 'up' ? '▲' : iface.operstate === 'down' ? '▼' : '?';
-  const errors = iface.rxErrors + iface.txErrors;
-
-  return (
-    <Box flexDirection="column" marginBottom={1}>
-      <Box flexDirection="row">
-        <Text color={stateColor}>{stateChar} </Text>
-        <Text bold>{truncate(iface.iface, 12)}</Text>
-      </Box>
-      <Text>  {truncate(iface.ip4 || iface.ip6 || '—', 15)}</Text>
-      <Box flexDirection="row">
-        <Text>  </Text><Text color="green">↓ {fmtRate(iface.rxBytesPerSec)}</Text>
-      </Box>
-      <Box flexDirection="row">
-        <Text>  </Text><Text color="red">↑ {fmtRate(iface.txBytesPerSec)}</Text>
-      </Box>
-      {errors > 0 && (
-        <Box flexDirection="row"><Text>  </Text><Text color="red">err:{errors}</Text></Box>
-      )}
-    </Box>
-  );
-}
-
-export function NetworkPanel(): React.ReactElement {
-  const { stdout } = useStdout();
+export const NetworkPanel = React.memo(function NetworkPanel({ width, height }: Props): React.ReactElement {
   const [metrics, setMetrics] = useState<NetworkMetrics | null>(getNetworkMetrics);
+  const rx = useRef(new RingBuffer(HISTORY));
+  const tx = useRef(new RingBuffer(HISTORY));
 
-  // Ring buffers persist across re-renders via refs
-  const rxHistory = useRef(new RingBuffer(HISTORY_LEN));
-  const txHistory = useRef(new RingBuffer(HISTORY_LEN));
+  useEffect(() => bus.on('metrics:network:updated', (m) => {
+    rx.current.push(m.totalRxBytesPerSec);
+    tx.current.push(m.totalTxBytesPerSec);
+    setMetrics(m);
+  }), []);
 
-  // Arrays derived from ring buffers — updated on each metrics tick
-  const [rxSeries, setRxSeries] = useState<number[]>(() => rxHistory.current.toArray());
-  const [txSeries, setTxSeries] = useState<number[]>(() => txHistory.current.toArray());
+  const w = innerWidth(width);
+  const h = innerHeight(height);
+  const showSide = w >= SIDE_W + 20;
+  // side + gap + divider + gap
+  const chartW = showSide ? w - SIDE_W - 3 : w;
+  const peak = Math.max(rx.current.maxOfLast(chartW), tx.current.maxOfLast(chartW));
 
-  useEffect(() => {
-    const unsub = bus.on('metrics:network:updated', (m) => {
-      setMetrics(m);
-      rxHistory.current.push(m.totalRxBytesPerSec);
-      txHistory.current.push(m.totalTxBytesPerSec);
-      setRxSeries(rxHistory.current.toArray());
-      setTxSeries(txHistory.current.toArray());
-    });
-    return unsub;
-  }, []);
+  let body: React.ReactNode = <Text color={MUTED}>Collecting…</Text>;
 
-  // Chart takes 72% of the network row; subtract borders, padding, Y-label space
-  const totalCols  = stdout.columns ?? 80;
-  const chartCols  = Math.max(20, Math.floor(totalCols * 0.55 * 0.72) - 4);
+  if (metrics !== null) {
+    // Interfaces worth showing: up, or currently carrying traffic.
+    const active = metrics.interfaces.filter(i => i.operstate === 'up' || i.rxBytesPerSec + i.txBytesPerSec > 0);
+    const ifaceRows = Math.max(0, h - 3);
 
-  return (
-    <Box flexDirection="row" flexGrow={1}>
-      {/* Left: interfaces panel */}
-      <Box
-        borderStyle="single"
-        borderColor="magenta"
-        flexDirection="column"
-        width="28%"
-        paddingX={1}
-        overflow="hidden"
-      >
-        <Text color="magenta" bold> Interfaces </Text>
-        {metrics === null ? (
-          <Text color="gray">Collecting…</Text>
-        ) : (
-          <>
-            <Box flexDirection="column" marginBottom={1}>
-              <Text bold>Total</Text>
-              <Box flexDirection="row">
-                <Text color="green">↓ {fmtRate(metrics.totalRxBytesPerSec)}</Text>
-              </Box>
-              <Box flexDirection="row">
-                <Text color="red">↑ {fmtRate(metrics.totalTxBytesPerSec)}</Text>
-              </Box>
-            </Box>
-            {metrics.interfaces.length === 0 ? (
-              <Text color="gray">No interfaces</Text>
-            ) : (
-              metrics.interfaces.map((iface, i) => <IfaceRow key={i} iface={iface} />)
-            )}
-          </>
-        )}
+    const side = (
+      <Box flexDirection="column" width={SIDE_W} flexShrink={0}>
+        <Text wrap="truncate">
+          <Text color={SERIES.rx} bold>↓ </Text><Text color={MUTED}>RX </Text>
+          <Text bold>{formatRate(metrics.totalRxBytesPerSec).padStart(12)}</Text>
+        </Text>
+        <Text wrap="truncate">
+          <Text color={SERIES.tx} bold>↑ </Text><Text color={MUTED}>TX </Text>
+          <Text bold>{formatRate(metrics.totalTxBytesPerSec).padStart(12)}</Text>
+        </Text>
+        {ifaceRows > 0 && <Text> </Text>}
+        {active.slice(0, ifaceRows).map(i => (
+          <Text key={i.iface} wrap="truncate">
+            <Text>{fitEnd(i.iface, 9)} </Text>
+            <Text color={SERIES.rx}>↓</Text><Text>{formatBytesCompact(i.rxBytesPerSec).padEnd(5)} </Text>
+            <Text color={SERIES.tx}>↑</Text><Text>{formatBytesCompact(i.txBytesPerSec)}</Text>
+          </Text>
+        ))}
+        {active.length === 0 && ifaceRows > 0 && <Text color={MUTED}>No active interfaces</Text>}
       </Box>
+    );
 
-      {/* Right: sparkline throughput chart */}
-      <Box
-        borderStyle="single"
-        borderColor="magenta"
-        flexDirection="column"
-        flexGrow={1}
-        paddingX={1}
-      >
-        <Sparkline
-          rxSeries={rxSeries}
-          txSeries={txSeries}
-          width={chartCols}
-          label="Throughput [n=toggle]"
+    body = (
+      <Box flexDirection="row" gap={1}>
+        {showSide && side}
+        {showSide && (
+          <Box flexDirection="column" width={1} flexShrink={0}>
+            {Array.from({ length: h }, (_, i) => <Text key={i} color={MUTED}>│</Text>)}
+          </Box>
+        )}
+        <MirrorChart
+          up={rx.current.last(chartW)}
+          down={tx.current.last(chartW)}
+          width={chartW}
+          height={h}
+          max={peak}
+          upColor={SERIES.rx}
+          downColor={SERIES.tx}
         />
       </Box>
-    </Box>
+    );
+  }
+
+  return (
+    <Panel
+      title="Network"
+      hotkey="n"
+      info={metrics
+        ? showSide
+          ? `↓↑ scale ${formatRate(peak)}`
+          : `↓ ${formatRate(metrics.totalRxBytesPerSec)}  ↑ ${formatRate(metrics.totalTxBytesPerSec)}`
+        : undefined}
+      accent={ACCENT.network}
+      width={width}
+      height={height}
+    >
+      {body}
+    </Panel>
   );
-}
+});

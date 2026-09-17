@@ -1,33 +1,39 @@
 // ---------------------------------------------------------------------------
 // CLI command: stop
 //
-// Gracefully stops a named managed process or all of them.
-//
-// In Phase 2 stop runs inside the same process as the TUI — it is wired
-// through the event bus. Phase 3 will add out-of-process IPC.
+// Gracefully stops a named managed process (or all of them) in a running
+// MetWatch instance, over IPC. The TUI keeps running; stopped processes are
+// not auto-restarted.
 //
 // Usage:
 //   mw stop <name|all>
 // ---------------------------------------------------------------------------
 
 import { HELP_STOP } from '../help.ts';
+import { isNoInstanceError, sendIpcRequest } from '../ipc-client.ts';
 
-export function runStop(argv: string[]): void {
+export async function runStop(argv: string[]): Promise<void> {
   const [target] = argv;
 
-  if (!target) {
+  if (!target || target.startsWith('-')) {
     console.error('Error: missing target name.\n');
     console.log(HELP_STOP);
     process.exit(1);
   }
 
-  // Phase 3: emit over IPC socket to the running TUI process.
-  // For now we inform the user to use the in-TUI keybindings.
-  if (target === 'all') {
-    console.log('[MetWatch] To stop all managed processes, press q in the TUI (graceful shutdown).');
-  } else {
-    console.log(`[MetWatch] To stop "${target}", select it in the TUI and press [s].`);
+  let failed = false;
+  try {
+    await sendIpcRequest({ type: 'stop', name: target }, (msg) => {
+      if (msg.type === 'ok') {
+        console.log(`[MetWatch] ${msg.message}`);
+      } else if (msg.type === 'error') {
+        console.error(`Error: ${msg.message}`);
+        failed = true;
+      }
+    });
+  } catch (err) {
+    console.error(isNoInstanceError(err) ? err.message : `Error: ${String(err)}`);
+    process.exit(1);
   }
-  console.log();
-  console.log('Phase 3 will add out-of-process `mw stop` support via socket IPC.');
+  if (failed) process.exit(1);
 }

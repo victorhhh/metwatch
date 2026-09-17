@@ -1,126 +1,149 @@
 // ---------------------------------------------------------------------------
-// Logs Widget — ink/React
+// Logs Widget
+//
+//   ┌─ Logs [l] ───────────────────────────── all ←→ · following ─┐
+//   │ 14:02:11 api  │ listening on :3000                           │
+//   │ 14:02:12 jobs │ ! connection refused                          │
+//   └──────────────────────────────────────────────────────────────┘
+//
+// Keys while focused: ↑↓ / PgUp PgDn scroll (pauses following), End or G
+// resumes following, ←/→ cycle the source filter (all → each process).
+// Incoming lines are batched (FLUSH_INTERVAL_MS) so a chatty process can't
+// force a re-render per line.
 // ---------------------------------------------------------------------------
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Box, Text, useStdout } from 'ink';
+import { Text, useInput } from 'ink';
 import { bus } from '../../core/event-bus.ts';
 import type { LogManagerHandle } from '../../core/log-manager.ts';
+import { fitEnd } from '../../utils/formatters.ts';
+import { ACCENT, MUTED, categoricalColor, type InkColor } from '../theme.ts';
+import { Panel, innerHeight } from '../components/panel.tsx';
 
-const MAX_LINES = 500;
+const MAX_LINES = 1000;
+const FLUSH_INTERVAL_MS = 100;
 
-interface LogsProps {
-  logManager:   LogManagerHandle;
-  processCount: number;
-  isFocused:    boolean;
-}
-
-function fmtTime(ts: number): string {
-  const totalSec = Math.floor(ts / 1000);
-  const s = totalSec % 60;
-  const totalMin = Math.floor(totalSec / 60);
-  const m = totalMin % 60;
-  const h = Math.floor(totalMin / 60) % 24;
-  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+interface Props {
+  logManager: LogManagerHandle;
+  /** Managed process names, in config order (drives source colors) */
+  sources:    string[];
+  width:      number;
+  height:     number;
+  focused:    boolean;
+  active:     boolean;
 }
 
 interface LogLine {
-  id: string;
-  stream: 'stdout' | 'stderr';
-  text: string;
+  id:        string;
+  stream:    'stdout' | 'stderr';
+  text:      string;
   timestamp: number;
-  kind: 'log' | 'system';
-  systemColor?: 'gray' | 'red' | 'yellow';
+  kind:      'log' | 'system';
+  tone?:     'muted' | 'warning' | 'error';
 }
 
-export function LogsPanel({ logManager, processCount, isFocused }: LogsProps): React.ReactElement {
-  const { stdout } = useStdout();
-  const showPrefix = processCount > 1;
+function fmtTime(ts: number): string {
+  const d = new Date(ts);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+}
 
-  const [lines, setLines] = useState<LogLine[]>(() => {
-    const history = logManager.getAllLines();
-    return history.slice(-MAX_LINES).map(l => ({
-      id: l.id, stream: l.stream, text: l.line,
-      timestamp: l.timestamp, kind: 'log' as const,
-    }));
-  });
-
-  // Scroll offset: 0 = show tail (auto-scroll), positive = locked at offset from tail
+export const LogsPanel = React.memo(function LogsPanel({ logManager, sources, width, height, focused, active }: Props): React.ReactElement {
+  const [lines, setLines] = useState<LogLine[]>(() =>
+    logManager.getAllLines().slice(-MAX_LINES).map(l => ({
+      id: l.id, stream: l.stream, text: l.line, timestamp: l.timestamp, kind: 'log' as const,
+    })));
+  // 0 = following the tail; > 0 = paused this many lines above the tail
   const [scrollOffset, setScrollOffset] = useState(0);
-  const pendingLines = useRef<LogLine[]>([]);
-  const flushPending = useRef(false);
-
-  const pushLine = (line: LogLine): void => {
-    pendingLines.current.push(line);
-    if (!flushPending.current) {
-      flushPending.current = true;
-      setImmediate(() => {
-        flushPending.current = false;
-        setLines(prev => {
-          const next = [...prev, ...pendingLines.current];
-          pendingLines.current = [];
-          return next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
-        });
-      });
-    }
-  };
+  const [sourceIdx, setSourceIdx] = useState(0); // 0 = all
+  const pending = useRef<LogLine[]>([]);
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pausedRef = useRef(false);
+  pausedRef.current = scrollOffset > 0;
 
   useEffect(() => {
-    const unsubLine = bus.on('log:line', ({ id, stream, line, timestamp }) => {
-      pushLine({ id, stream, text: line, timestamp, kind: 'log' });
-    });
-    const unsubStarted = bus.on('managed:started', ({ id, pid }) => {
-      pushLine({ id, stream: 'stdout', text: `── ${id} started (pid ${pid}) ──`, timestamp: Date.now(), kind: 'system', systemColor: 'gray' });
-    });
-    const unsubCrashed = bus.on('managed:crashed', ({ id, exitCode, restarts }) => {
-      pushLine({ id, stream: 'stderr', text: `── ${id} crashed (exit ${exitCode ?? '?'}) — restart #${restarts} scheduled ──`, timestamp: Date.now(), kind: 'system', systemColor: 'red' });
-    });
-    const unsubRestarted = bus.on('managed:restarted', ({ id, pid, restarts }) => {
-      pushLine({ id, stream: 'stdout', text: `── ${id} restarted (pid ${pid}, #${restarts}) ──`, timestamp: Date.now(), kind: 'system', systemColor: 'yellow' });
-    });
-    const unsubStopped = bus.on('managed:stopped', ({ id }) => {
-      pushLine({ id, stream: 'stdout', text: `── ${id} stopped ──`, timestamp: Date.now(), kind: 'system', systemColor: 'gray' });
-    });
-
-    return () => {
-      unsubLine(); unsubStarted(); unsubCrashed(); unsubRestarted(); unsubStopped();
+    const push = (line: LogLine): void => {
+      pending.current.push(line);
+      if (flushTimer.current !== null) return;
+      flushTimer.current = setTimeout(() => {
+        flushTimer.current = null;
+        const batch = pending.current;
+        pending.current = [];
+        setLines(prev => {
+          const next = prev.concat(batch);
+          return next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
+        });
+        // Keep a paused view anchored on the same lines while new ones arrive.
+        if (pausedRef.current) setScrollOffset(o => o + batch.length);
+      }, FLUSH_INTERVAL_MS);
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    const system = (id: string, text: string, tone: LogLine['tone']): void =>
+      push({ id, stream: 'stdout', text, timestamp: Date.now(), kind: 'system', tone });
+
+    const unsubs = [
+      bus.on('log:line', ({ id, stream, line, timestamp }) => push({ id, stream, text: line, timestamp, kind: 'log' })),
+      bus.on('managed:started',   ({ id, pid }) => system(id, `started (pid ${pid})`, 'muted')),
+      bus.on('managed:crashed',   ({ id, exitCode, restarts }) => system(id, `crashed (exit ${exitCode ?? '?'}), restart #${restarts} scheduled`, 'error')),
+      bus.on('managed:restarted', ({ id, pid, restarts }) => system(id, `restarted (pid ${pid}, #${restarts})`, 'warning')),
+      bus.on('managed:stopped',   ({ id }) => system(id, 'stopped', 'muted')),
+    ];
+    return () => {
+      for (const u of unsubs) u();
+      if (flushTimer.current !== null) clearTimeout(flushTimer.current);
+    };
   }, []);
 
-  // How many rows are available for log lines (rough estimate)
-  const visibleRows = Math.max(4, Math.floor((stdout.rows ?? 24) * 0.26) - 4);
+  const h = innerHeight(height);
+  const source = sourceIdx === 0 ? null : sources[sourceIdx - 1] ?? null;
+  const shown = source === null ? lines : lines.filter(l => l.id === source);
+  const maxOffset = Math.max(0, shown.length - h);
+  const offset = Math.min(scrollOffset, maxOffset);
+  const start = Math.max(0, shown.length - h - offset);
+  const visible = shown.slice(start, start + h);
 
-  // Determine what slice to show
-  const total = lines.length;
-  const tailStart = Math.max(0, total - visibleRows - scrollOffset);
-  const visible = lines.slice(tailStart, tailStart + visibleRows);
+  useInput((input, key) => {
+    if (!active) return;
+    if (key.upArrow || input === 'k') setScrollOffset(Math.min(maxOffset, offset + 1));
+    if (key.downArrow || input === 'j') setScrollOffset(Math.max(0, offset - 1));
+    if (key.pageUp)   setScrollOffset(Math.min(maxOffset, offset + h));
+    if (key.pageDown) setScrollOffset(Math.max(0, offset - h));
+    if (input === 'G' || (key as { end?: boolean }).end) setScrollOffset(0);
+    if (input === 'g' || (key as { home?: boolean }).home) setScrollOffset(maxOffset);
+    if (key.leftArrow || key.rightArrow) {
+      const n = sources.length + 1;
+      setSourceIdx(i => (i + (key.rightArrow ? 1 : n - 1)) % n);
+      setScrollOffset(0);
+    }
+  });
+
+  const showSource = sources.length > 1 && source === null;
+  const sourceW = showSource ? Math.min(12, Math.max(...sources.map(s => s.length))) : 0;
+  const colorOf = (id: string): InkColor => categoricalColor(Math.max(0, sources.indexOf(id)));
+  const toneColor: Record<NonNullable<LogLine['tone']>, InkColor> = { muted: MUTED, warning: 'yellow', error: 'red' };
+
+  const info = [
+    sources.length > 1 ? `${source ?? 'all'} ←→` : null,
+    offset > 0 ? `paused ↑${offset}` : 'following',
+  ].filter(Boolean).join(' · ');
 
   return (
-    <Box
-      borderStyle="single"
-      borderColor="green"
-      flexDirection="column"
-      flexGrow={1}
-      overflow="hidden"
-    >
-      <Text color="green" bold> Logs [↑↓=scroll when focused]{isFocused ? ' — FOCUSED' : ''} </Text>
-      {lines.length === 0 ? (
-        <Text color="gray"> Waiting for output from managed processes...</Text>
+    <Panel title="Logs" hotkey="l" info={info} accent={ACCENT.logs} width={width} height={height} focused={focused}>
+      {visible.length === 0 ? (
+        <Text color={MUTED}>{sources.length === 0 ? 'No managed processes.' : 'Waiting for output…'}</Text>
       ) : (
-        visible.map((line, i) => {
-          if (line.kind === 'system') {
-            return <Text key={i} color={line.systemColor ?? 'gray'}>{fmtTime(line.timestamp)} {line.text}</Text>;
-          }
-          return (
-            <Box key={i}>
-              <Text color="gray">{fmtTime(line.timestamp)} </Text>
-              {showPrefix && <Text color="cyan">[{line.id}] </Text>}
-              <Text color={line.stream === 'stderr' ? 'red' : undefined}>{line.text}</Text>
-            </Box>
-          );
-        })
+        visible.map((line, i) => (
+          <Text key={start + i} wrap="truncate">
+            <Text color={MUTED}>{fmtTime(line.timestamp)} </Text>
+            {showSource && <Text color={colorOf(line.id)}>{fitEnd(line.id, sourceW)} </Text>}
+            {line.kind === 'system' ? (
+              <Text color={toneColor[line.tone ?? 'muted']}>── {showSource ? '' : `${line.id} `}{line.text}</Text>
+            ) : line.stream === 'stderr' ? (
+              <Text><Text color="red" bold>! </Text>{line.text}</Text>
+            ) : (
+              <Text>{line.text}</Text>
+            )}
+          </Text>
+        ))
       )}
-    </Box>
+    </Panel>
   );
-}
+});

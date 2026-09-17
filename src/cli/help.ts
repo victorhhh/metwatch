@@ -11,9 +11,9 @@ Usage:
 Commands:
   monitor                Open the TUI dashboard (no managed processes)
   start <file>           Run a script as a managed process and open the TUI
-  list                   Print managed process states to stdout
-  logs <name>            Print buffered logs for a managed process
-  stop <name|all>        Stop a managed process (or all)
+  list                   Print managed process states from the running instance
+  logs <name>            Print buffered logs from the running instance
+  stop <name|all>        Stop a managed process in the running instance
   help [command]         Show help
 
 Options:
@@ -48,6 +48,8 @@ Options:
   --name <label>      Display name in the TUI  (default: basename of <file>)
   --runtime <cmd>     Override the inferred runtime executable
   --no-restart        Disable auto-restart on crash
+  --inspect           Enable the Runtime panel (heap, event-loop lag) for
+                      Node/Bun scripts. Opens a debugger port on localhost.
   --cwd <dir>         Working directory for the child process
   --env KEY=VALUE     Set an environment variable (repeatable)
 
@@ -61,21 +63,23 @@ export const HELP_LIST = `\
 Usage:
   mw list
 
-Print the current state of all managed processes to stdout.
-Opens the TUI first if not already running (reads live state from the session).
+Print the live state of managed processes from a running MetWatch instance
+(\`mw\` or \`mw start\` in another terminal). If none is running, lists the
+definitions from metwatch.config.json instead.
 
-Columns: NAME  PID  STATUS  RESTARTS  UPTIME
+Columns: NAME  STATUS  PID  RESTARTS  UPTIME  COMMAND
 `;
 
 export const HELP_LOGS = `\
 Usage:
   mw logs <name> [options]
 
-Print buffered stdout/stderr for a managed process.
+Print buffered stdout/stderr for a managed process from a running MetWatch
+instance.
 
 Options:
-  --follow, -f    Tail live output (Ctrl+C to exit)
-  --lines <n>     Number of lines to show  (default: 50)
+  --follow, -f        Tail live output (Ctrl+C to exit)
+  --lines, -n <n>     Number of lines to show  (default: 50)
 
 Examples:
   mw logs api
@@ -87,8 +91,8 @@ export const HELP_STOP = `\
 Usage:
   mw stop <name|all>
 
-Gracefully stop a managed process (SIGTERM).
-Use "all" to stop every managed process.
+Gracefully stop a managed process (SIGTERM) in a running MetWatch instance.
+It will not be auto-restarted. Use "all" to stop every managed process.
 
 Examples:
   mw stop api

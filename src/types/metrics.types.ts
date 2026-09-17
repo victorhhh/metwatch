@@ -40,8 +40,12 @@ export interface MemoryMetrics {
   percent: number;
   /** Active memory in bytes */
   active: number;
-  /** Cached/buffered memory in bytes */
+  /** Cached/buffered memory in bytes (0 if unavailable) */
   cached: number;
+  /** Swap size in bytes (0 if unavailable or no swap) */
+  swapTotal: number;
+  /** Swap used in bytes */
+  swapUsed: number;
   /** Timestamp of this snapshot (unix ms) */
   timestamp: number;
 }
@@ -60,12 +64,10 @@ export interface DiskIO {
   readBytesPerSec: number;
   /** Write throughput in bytes/sec */
   writeBytesPerSec: number;
-  /** Read operations per second */
+  /** Read operations per second (0 if unavailable) */
   readIOPS: number;
-  /** Write operations per second */
+  /** Write operations per second (0 if unavailable) */
   writeIOPS: number;
-  /** Disk utilization 0–100% */
-  utilization: number;
 }
 
 export interface DiskMount {
@@ -83,17 +85,15 @@ export interface DiskMount {
   free: number;
   /** Used percentage 0–100 */
   percent: number;
-  /** IO stats — null if unavailable on this platform */
-  io: DiskIO | null;
 }
 
 export interface DiskMetrics {
   /** One entry per mounted filesystem */
   mounts: DiskMount[];
-  /** Aggregate read across all disks (bytes/sec) */
-  totalReadBytesPerSec: number;
-  /** Aggregate write across all disks (bytes/sec) */
-  totalWriteBytesPerSec: number;
+  /** Aggregate IO across all disks — null until a second sample exists or if unsupported */
+  io: DiskIO | null;
+  /** False on platforms where disk IO rates cannot be collected (Windows) */
+  ioSupported: boolean;
   /** Timestamp of this snapshot (unix ms) */
   timestamp: number;
 }
@@ -156,7 +156,7 @@ export interface RuntimeMetrics {
   pid: number;
   /** V8 heap used in bytes */
   heapUsed: number;
-  /** V8 heap total allocated in bytes */
+  /** Heap total allocated in bytes (0 = unknown, e.g. Bun) */
   heapTotal: number;
   /** RSS (Resident Set Size) in bytes */
   rss: number;

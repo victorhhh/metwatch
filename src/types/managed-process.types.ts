@@ -37,6 +37,12 @@ export interface ManagedProcessDef {
   cwd?: string;
   /** Additional environment variables merged into process.env. */
   env?: Record<string, string>;
+  /**
+   * Start Node/Bun children with `--inspect=0` so the Runtime panel can read
+   * heap / event-loop metrics. Opens a debugger port on localhost, so it is
+   * opt-in. Ignored for other runtimes. Default: false
+   */
+  inspect?: boolean;
 }
 
 /**

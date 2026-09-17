@@ -76,6 +76,10 @@ export function updateRuntimeMetrics(m: RuntimeMetrics): void {
   _runtime.set(m.managedId, m);
 }
 
+export function removeRuntimeMetrics(id: string): void {
+  _runtime.delete(id);
+}
+
 // ── Reset ─────────────────────────────────────────────────────────────────────
 
 export function resetState(): void {

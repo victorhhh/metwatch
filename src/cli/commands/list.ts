@@ -1,77 +1,89 @@
 // ---------------------------------------------------------------------------
 // CLI command: list
 //
-// Prints the current managed process states to stdout as a table.
-// Does NOT open the TUI — intended for scripting / quick checks.
+// Prints managed process states to stdout as a table. Does NOT open the TUI.
 //
-// If no managed processes are configured or running, prints a notice.
+// Live state comes from a running MetWatch instance over IPC. If none is
+// running, falls back to the static definitions in metwatch.config.json.
 // ---------------------------------------------------------------------------
 
-import { readFileSync, existsSync } from 'fs';
-import { resolve } from 'path';
-import {
-  DEFAULT_CONFIG,
-  type MetWatchConfig,
-  type ResolvedConfig,
-} from '../../types/config.types.ts';
+import { loadConfig } from '../../core/config.ts';
 import { formatUptime } from '../../utils/formatters.ts';
+import { isNoInstanceError, sendIpcRequest } from '../ipc-client.ts';
+import type { ManagedProcess } from '../../types/managed-process.types.ts';
 
-function loadConfig(): ResolvedConfig {
-  const p = resolve(process.cwd(), 'metwatch.config.json');
-  if (!existsSync(p)) return { ...DEFAULT_CONFIG };
-  try {
-    const parsed = JSON.parse(readFileSync(p, 'utf-8')) as Partial<MetWatchConfig>;
-    return {
-      watchedProcesses: parsed.watchedProcesses ?? DEFAULT_CONFIG.watchedProcesses,
-      managedProcesses: parsed.managedProcesses ?? DEFAULT_CONFIG.managedProcesses,
-      refreshInterval:  Math.max(250, parsed.refreshInterval ?? DEFAULT_CONFIG.refreshInterval),
-      maxProcesses:     parsed.maxProcesses     ?? DEFAULT_CONFIG.maxProcesses,
-      logScrollback:    parsed.logScrollback    ?? DEFAULT_CONFIG.logScrollback,
-      panels:           { ...DEFAULT_CONFIG.panels, ...(parsed.panels ?? {}) },
-    };
-  } catch {
-    return { ...DEFAULT_CONFIG };
-  }
-}
+const COL = { name: 20, status: 12, pid: 8, restarts: 9, uptime: 10, cmd: 30 };
 
-export function runList(): void {
-  const config = loadConfig();
-  const defs   = config.managedProcesses ?? [];
-
-  if (defs.length === 0) {
-    console.log('No managed processes defined in metwatch.config.json.');
-    console.log('Use `mw start <file>` to launch a managed process.');
-    return;
-  }
-
-  const COL = { name: 20, status: 12, pid: 8, restarts: 9, cmd: 30 };
+function printTable(rows: Array<{ name: string; status: string; pid: string; restarts: string; uptime: string; cmd: string }>): void {
   const header = [
     'NAME'.padEnd(COL.name),
     'STATUS'.padEnd(COL.status),
     'PID'.padEnd(COL.pid),
     'RESTARTS'.padEnd(COL.restarts),
+    'UPTIME'.padEnd(COL.uptime),
     'COMMAND'.padEnd(COL.cmd),
   ].join('  ');
 
-  const sep = '-'.repeat(header.length);
   console.log(header);
-  console.log(sep);
-
-  for (const def of defs) {
-    const row = [
-      def.name.padEnd(COL.name),
-      'stopped'.padEnd(COL.status),      // static — no live state here
-      '-'.padEnd(COL.pid),
-      '0'.padEnd(COL.restarts),
-      `${def.command} ${def.args.join(' ')}`.slice(0, COL.cmd).padEnd(COL.cmd),
-    ].join('  ');
-    console.log(row);
+  console.log('-'.repeat(header.length));
+  for (const r of rows) {
+    console.log([
+      r.name.padEnd(COL.name),
+      r.status.padEnd(COL.status),
+      r.pid.padEnd(COL.pid),
+      r.restarts.padEnd(COL.restarts),
+      r.uptime.padEnd(COL.uptime),
+      r.cmd.slice(0, COL.cmd).padEnd(COL.cmd),
+    ].join('  '));
   }
-
-  console.log();
-  console.log('(Static view from config. Open the TUI with `mw` to see live states.)');
 }
 
-// Suppress unused import warning for formatUptime — it will be used once
-// live IPC is wired in Phase 3. Keep it here so the import stays auditable.
-void formatUptime;
+function commandLine(p: { command: string; args: string[] }): string {
+  return `${p.command} ${p.args.join(' ')}`.trim();
+}
+
+async function fetchLive(): Promise<ManagedProcess[]> {
+  let processes: ManagedProcess[] = [];
+  await sendIpcRequest({ type: 'list' }, (msg) => {
+    if (msg.type === 'list') processes = msg.processes;
+  });
+  return processes;
+}
+
+export async function runList(): Promise<void> {
+  let live: ManagedProcess[];
+  try {
+    live = await fetchLive();
+  } catch (err) {
+    if (!isNoInstanceError(err)) throw err;
+
+    const defs = loadConfig().config.managedProcesses;
+    if (defs.length === 0) {
+      console.log('No running MetWatch instance and no managed processes defined in metwatch.config.json.');
+      console.log('Use `mw start <file>` to launch a managed process.');
+      return;
+    }
+    printTable(defs.map(d => ({
+      name: d.name, status: 'not running', pid: '-', restarts: '-', uptime: '-', cmd: commandLine(d),
+    })));
+    console.log();
+    console.log('(No running MetWatch instance — showing definitions from metwatch.config.json.)');
+    return;
+  }
+
+  if (live.length === 0) {
+    console.log('The running MetWatch instance has no managed processes.');
+    return;
+  }
+
+  printTable(live.map(p => ({
+    name:     p.name,
+    status:   p.status,
+    pid:      p.pid !== null ? String(p.pid) : '-',
+    restarts: String(p.restarts),
+    uptime:   p.status === 'running' && p.startedAt !== null
+      ? formatUptime(Math.floor((Date.now() - p.startedAt) / 1000))
+      : '-',
+    cmd:      commandLine(p),
+  })));
+}

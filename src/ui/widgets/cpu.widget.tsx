@@ -1,71 +1,124 @@
 // ---------------------------------------------------------------------------
-// CPU Widget — ink/React
+// CPU Widget
+//
+//   ┌─ CPU ─────────────────────── AMD Ryzen 7 5700G ─┐
+//   │ Total ██████░░░░░░░ 34%  ▂▃▅▃▂▁▂▃▅▆▅▃           │  meter + history
+//   │  0 ████░  22%   1 ██░░░  12%   2 █████  51%     │  per-core grid
+//   └─────────────────────────────────────────────────┘
+//
+// Cores are laid out in as many columns as needed to fit the panel height.
+// As cells get narrower the grid degrades from meters to compact cells
+// ("15▆ 99%") to bare blocks, whose height and status color encode load.
+// Load is never color-only: meters and compact cells show the percent, and
+// block height carries the value.
 // ---------------------------------------------------------------------------
 
-import React, { useState, useEffect } from 'react';
-import { Box, Text, useStdout } from 'ink';
+import React, { useState, useEffect, useRef } from 'react';
+import { Box, Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
 import { getCpuMetrics } from '../../core/state-manager.ts';
 import type { CpuMetrics } from '../../types/metrics.types.ts';
-import { formatPercent, colorPercent } from '../../utils/formatters.ts';
+import { ACCENT, MUTED, statusColor } from '../theme.ts';
+import { coreGrid } from '../layout.ts';
+import { Panel, innerWidth, innerHeight } from '../components/panel.tsx';
+import { Meter, sparkString } from '../components/charts.tsx';
+import { RingBuffer } from '../components/ring-buffer.ts';
 
-interface BarRowProps {
-  label: string;
-  usage: number;
-  barWidth: number;
+const HISTORY = 240;
+const BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'] as const;
+
+function pct(n: number): string {
+  return `${Math.round(n)}%`.padStart(4);
 }
 
-function BarRow({ label, usage, barWidth }: BarRowProps): React.ReactElement {
-  const filled = Math.round((Math.min(100, Math.max(0, usage)) / 100) * barWidth);
-  const empty  = barWidth - filled;
-  const color  = colorPercent(usage);
-  return (
-    <Box flexDirection="row">
-      <Text> {label.padEnd(8)} </Text>
-      <Text color={color}>{'█'.repeat(filled)}</Text><Text color="gray">{'░'.repeat(empty)}</Text>
-      <Text> </Text>
-      <Text color={color}>{formatPercent(usage)}</Text>
-    </Box>
-  );
-}
+interface Props { width: number; height: number }
 
-export function CpuPanel(): React.ReactElement {
-  const { stdout } = useStdout();
+export const CpuPanel = React.memo(function CpuPanel({ width, height }: Props): React.ReactElement {
   const [metrics, setMetrics] = useState<CpuMetrics | null>(getCpuMetrics);
+  const history = useRef(new RingBuffer(HISTORY));
 
-  useEffect(() => {
-    const unsub = bus.on('metrics:cpu:updated', setMetrics);
-    return unsub;
-  }, []);
+  useEffect(() => bus.on('metrics:cpu:updated', (m) => {
+    history.current.push(m.usage);
+    setMetrics(m);
+  }), []);
 
-  // ~34% of terminal width minus borders/label/padding
-  const barWidth = Math.max(10, Math.floor((stdout.columns ?? 80) * 0.34) - 22);
+  const w = innerWidth(width);
+  const h = innerHeight(height);
+
+  let body: React.ReactNode;
+  if (metrics === null) {
+    body = <Text color={MUTED}>Collecting…</Text>;
+  } else {
+    // Total line: "Total " + meter + " 34%" + "  " + history
+    const meterW = Math.max(6, Math.min(24, Math.floor((w - 11) * 0.45)));
+    const sparkW = Math.max(0, w - 6 - meterW - 4 - 2);
+    const grid = coreGrid(metrics.cores.length, w, Math.max(1, h - 1));
+
+    const coreRows: React.ReactNode[] = [];
+    if (grid.mode === 'meters') {
+      const cellMeter = grid.cellWidth - 8; // "15 " + meter + " 99%"
+      for (let r = 0; r < grid.rows; r++) {
+        const cells = metrics.cores.slice(r * grid.columns, (r + 1) * grid.columns);
+        coreRows.push(
+          <Box key={r} gap={1}>
+            {cells.map(core => (
+              <Text key={core.index}>
+                <Text color={MUTED}>{String(core.index).padStart(2)} </Text>
+                <Meter percent={core.usage} width={cellMeter} />
+                <Text>{pct(core.usage)}</Text>
+              </Text>
+            ))}
+          </Box>,
+        );
+      }
+    } else if (grid.mode === 'compact') {
+      for (let r = 0; r < grid.rows; r++) {
+        const cells = metrics.cores.slice(r * grid.columns, (r + 1) * grid.columns);
+        coreRows.push(
+          <Box key={r} gap={1}>
+            {cells.map(core => (
+              <Text key={core.index}>
+                <Text color={MUTED}>{String(core.index).padStart(2)}</Text>
+                <Text color={statusColor(core.usage)}>{BLOCKS[Math.min(7, Math.floor((core.usage / 100) * 8))]}</Text>
+                <Text>{`${Math.round(core.usage)}%`.padStart(Math.max(4, grid.cellWidth - 3))}</Text>
+              </Text>
+            ))}
+          </Box>,
+        );
+      }
+    } else {
+      for (let r = 0; r < grid.rows; r++) {
+        const cells = metrics.cores.slice(r * grid.columns, (r + 1) * grid.columns);
+        coreRows.push(
+          <Text key={r} wrap="truncate">
+            {cells.map((core, i) => (
+              <Text key={core.index} color={statusColor(core.usage)}>
+                {BLOCKS[Math.min(7, Math.floor((core.usage / 100) * 8))]}{i < cells.length - 1 ? ' ' : ''}
+              </Text>
+            ))}
+          </Text>,
+        );
+      }
+    }
+    const hidden = Math.max(0, grid.rows - (h - 1));
+
+    body = (
+      <>
+        <Text wrap="truncate">
+          <Text bold>Total </Text>
+          <Meter percent={metrics.usage} width={meterW} />
+          <Text bold>{pct(metrics.usage)}</Text>
+          {sparkW > 4 && <Text color={ACCENT.cpu}>  {sparkString(history.current.last(sparkW), sparkW, 100)}</Text>}
+        </Text>
+        {coreRows.slice(0, hidden > 0 ? h - 2 : h - 1)}
+        {hidden > 0 && <Text color={MUTED}>+{hidden + 1} rows of cores hidden</Text>}
+      </>
+    );
+  }
 
   return (
-    <Box
-      borderStyle="single"
-      borderColor="cyan"
-      flexDirection="column"
-      flexGrow={1}
-      paddingX={1}
-    >
-      <Text color="cyan" bold> CPU </Text>
-      {metrics === null ? (
-        <Text color="gray"> Collecting…</Text>
-      ) : (
-        <>
-          <BarRow label="Overall" usage={metrics.usage} barWidth={barWidth} />
-          <Text> </Text>
-          {metrics.cores.slice(0, 8).map(core => (
-            <BarRow key={core.index} label={`Core ${core.index}`} usage={core.usage} barWidth={barWidth} />
-          ))}
-          {metrics.cores.length > 8 && (
-            <Text color="gray">   ... +{metrics.cores.length - 8} cores</Text>
-          )}
-          <Text> </Text>
-          <Text color="gray"> Model: {metrics.model}</Text>
-        </>
-      )}
-    </Box>
+    <Panel title="CPU" info={metrics ? `${metrics.model} · ${metrics.coreCount} threads` : undefined} accent={ACCENT.cpu} width={width} height={height}>
+      {body}
+    </Panel>
   );
-}
+});

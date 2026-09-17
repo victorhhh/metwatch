@@ -76,3 +76,38 @@ export function colorPercent(percent: number): 'red' | 'yellow' | 'green' {
   if (percent >= 60) return 'yellow';
   return 'green';
 }
+
+/**
+ * Compact byte count for tight columns: 1 decimal below 100, none above.
+ * @example formatBytesCompact(1536) → "1.5K"   formatBytesCompact(930 * 1024 ** 3) → "930G"
+ */
+export function formatBytesCompact(bytes: number): string {
+  if (!(bytes > 0)) return '0B';
+  const i      = Math.min(Math.floor(Math.log(bytes) / LOG_1024), BYTE_UNITS.length - 1);
+  const value  = bytes / BYTE_DIVS[i]!;
+  const suffix = BYTE_UNITS[i]!.charAt(0);
+  if (i === 0) return `${Math.round(value)}B`;
+  return `${value >= 100 ? Math.round(value) : value.toFixed(1)}${suffix}`;
+}
+
+/**
+ * Transfer rate with a readable unit.
+ * @example formatRate(4403) → "4.3 KB/s"
+ */
+export function formatRate(bytesPerSec: number): string {
+  if (!(bytesPerSec >= 1)) return '0 B/s';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+/** Right-align `text` inside `width` columns, truncating from the left if needed. */
+export function padStartTo(text: string, width: number): string {
+  return text.length > width ? text.slice(text.length - width) : text.padStart(width);
+}
+
+/** Left-align `text` inside exactly `width` columns, cutting with an ellipsis. */
+export function fitEnd(text: string, width: number): string {
+  if (width <= 0) return '';
+  if (text.length <= width) return text.padEnd(width);
+  return width === 1 ? '…' : text.slice(0, width - 1) + '…';
+}

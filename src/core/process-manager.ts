@@ -12,7 +12,8 @@
 
 import { bus } from './event-bus.ts';
 import { updateProcesses } from './state-manager.ts';
-import { fetchProcessList } from '../services/process.service.ts';
+import { createPoller } from './poller.ts';
+import { fetchProcessList, disposeProcessService } from '../services/process.service.ts';
 import type { ResolvedConfig } from '../types/config.types.ts';
 
 interface ProcessManagerHandle {
@@ -20,35 +21,35 @@ interface ProcessManagerHandle {
   stop: () => void;
 }
 
-export function createProcessManager(config: ResolvedConfig): ProcessManagerHandle {
-  let timer: ReturnType<typeof setInterval> | null = null;
-  let startTimer: ReturnType<typeof setTimeout> | null = null;
-  let running = false;
+export function createProcessManager(
+  config: ResolvedConfig,
+  isVisible: () => boolean,
+  /** PIDs always kept in the list regardless of maxProcesses (managed processes) */
+  pinnedPids: () => ReadonlySet<number> = () => new Set(),
+): ProcessManagerHandle {
+  let unsubKill: (() => void) | null = null;
 
-  // Listen for kill requests from the UI
-  const unsubKill = bus.on('process:kill:requested', ({ pid }) => {
-    void handleKill(pid);
-  });
-
-  async function tick(): Promise<void> {
-    try {
-      const list = await fetchProcessList(config.maxProcesses);
+  const poller = createPoller({
+    // The process list is the most expensive collection, so it runs at half
+    // the metrics cadence. Staggered 200ms behind the metrics pollers.
+    intervalMs:     Math.max(config.refreshInterval * 2, 2_000),
+    initialDelayMs: 200,
+    task: async () => {
+      // Skip polling if process panel is hidden — saves significant CPU on Windows
+      if (!isVisible()) return;
+      const list = await fetchProcessList(config.maxProcesses, pinnedPids());
       updateProcesses(list);
       bus.emit('processes:updated', list);
-    } catch (err) {
-      bus.emit('app:error', {
-        source: 'process-manager:poll',
-        error: err instanceof Error ? err : new Error(String(err)),
-      });
-    }
-  }
+    },
+    onError: (error) => bus.emit('app:error', { source: 'process-manager:poll', error }),
+  });
 
   async function handleKill(pid: number): Promise<void> {
     try {
       process.kill(pid, 'SIGTERM');
       // Brief delay then trigger a fresh poll so the table updates
       await new Promise<void>(resolve => setTimeout(resolve, 300));
-      await tick();
+      await poller.trigger();
       bus.emit('process:kill:result', { pid, success: true });
     } catch (err) {
       bus.emit('process:kill:result', {
@@ -60,23 +61,20 @@ export function createProcessManager(config: ResolvedConfig): ProcessManagerHand
   }
 
   function start(): void {
-    if (running) return;
-    running = true;
-    // Stagger 200ms behind metrics-manager to avoid simultaneous event-loop saturation.
-    // Use 2× the metrics interval so process polls never coincide with metrics polls.
-    startTimer = setTimeout(() => {
-      startTimer = null;
-      void tick();
-      timer = setInterval(() => void tick(), config.refreshInterval * 2);
-    }, 200);
+    if (poller.running) return;
+    // Listen for kill requests from the UI
+    unsubKill = bus.on('process:kill:requested', ({ pid }) => {
+      void handleKill(pid);
+    });
+    poller.start();
   }
 
   function stop(): void {
-    if (!running) return;
-    running = false;
-    unsubKill();
-    if (startTimer !== null) { clearTimeout(startTimer); startTimer = null; }
-    if (timer !== null) { clearInterval(timer); timer = null; }
+    if (!poller.running) return;
+    unsubKill?.();
+    unsubKill = null;
+    poller.stop();
+    disposeProcessService();
   }
 
   return { start, stop };

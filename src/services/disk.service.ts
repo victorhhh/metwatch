@@ -3,57 +3,71 @@
 //
 // Wraps systeminformation filesystem APIs to produce normalized DiskMetrics.
 //
-// Two si calls per tick:
-//   si.fsSize()   → per-mount space usage (total/used/free/%)
-//   si.fsStats()  → aggregate read/write bytes since last call (delta-based)
+//   si.fsSize()   → per-mount space usage. Capacity changes slowly and the
+//                   call is expensive on Windows, so it is cached for
+//                   FS_SIZE_TTL_MS.
+//   si.fsStats()  → filesystem read/write BYTES per second (rx_sec / wx_sec)
+//   si.disksIO()  → read/write OPERATIONS per second (rIO_sec / wIO_sec)
 //
-// IO rates are calculated as deltas between successive calls. The first call
-// returns zero rates (no baseline yet). Subsequent calls divide the byte delta
-// by the elapsed seconds to get bytes/sec.
+// Both IO calls compute rates against their previous invocation, so the first
+// call returns null rates. Neither is supported on Windows — IO is reported as
+// unavailable there instead of as a fake 0 B/s.
 // ---------------------------------------------------------------------------
 
 import si from 'systeminformation';
 import type { DiskMetrics, DiskMount, DiskIO } from '../types/metrics.types.ts';
 
-// ── Fetch ─────────────────────────────────────────────────────────────────────
+const FS_SIZE_TTL_MS = 30_000;
+const IO_SUPPORTED   = process.platform !== 'win32';
+
+let _fsSizeCache: si.Systeminformation.FsSizeData[] = [];
+let _fsSizeTs    = 0;
+
+async function getFsSizes(): Promise<si.Systeminformation.FsSizeData[]> {
+  const now = Date.now();
+  if (now - _fsSizeTs < FS_SIZE_TTL_MS) return _fsSizeCache;
+  _fsSizeCache = await si.fsSize();
+  _fsSizeTs    = now;
+  return _fsSizeCache;
+}
+
+function nonNegative(n: number | null | undefined): number | null {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Build a DiskIO from raw fsStats / disksIO results.
+ * Returns null when no byte rates are available (unsupported platform or
+ * first sample). Exported for tests.
+ */
+export function buildDiskIo(
+  fsStats: { rx_sec: number | null; wx_sec: number | null } | null,
+  disksIo: { rIO_sec: number | null; wIO_sec: number | null } | null,
+): DiskIO | null {
+  const readBPS  = nonNegative(fsStats?.rx_sec);
+  const writeBPS = nonNegative(fsStats?.wx_sec);
+  if (readBPS === null || writeBPS === null) return null;
+
+  return {
+    readBytesPerSec:  Math.round(readBPS),
+    writeBytesPerSec: Math.round(writeBPS),
+    readIOPS:         Math.round(nonNegative(disksIo?.rIO_sec) ?? 0),
+    writeIOPS:        Math.round(nonNegative(disksIo?.wIO_sec) ?? 0),
+  };
+}
 
 export async function fetchDiskMetrics(): Promise<DiskMetrics> {
   const now = Date.now();
 
-  const [fsSizes, disksIO] = await Promise.all([
-    si.fsSize(),
-    si.disksIO().catch(() => null),
+  const [fsSizes, fsStats, disksIo] = await Promise.all([
+    getFsSizes(),
+    IO_SUPPORTED ? si.fsStats().catch(() => null) : Promise.resolve(null),
+    IO_SUPPORTED ? si.disksIO().catch(() => null) : Promise.resolve(null),
   ]);
 
-  // ── IO delta calculation ────────────────────────────────────────────────────
-  // disksIO may return null on some platforms (e.g. Windows without admin).
+  const diskIo = buildDiskIo(fsStats, disksIo);
 
-  let diskIo: DiskIO | null = null;
-
-  // disksIO returns an object with rIO/wIO/tIO/rIO_sec/wIO_sec/tIO_sec/rIO_ms/wIO_ms...
-  // The *_sec fields are already rates calculated by systeminformation.
-  if (disksIO !== null && typeof disksIO === 'object') {
-    const d = disksIO as unknown as Record<string, number>;
-    const readBPS   = (d['rIO_sec']  ?? 0) * 512;  // sectors → bytes (approx)
-    const writeBPS  = (d['wIO_sec']  ?? 0) * 512;
-    const readIops  = d['rIO_sec']   ?? 0;
-    const writeIops = d['wIO_sec']   ?? 0;
-    const totalBPS  = readBPS + writeBPS;
-    const utilization = Math.min(100, (totalBPS / (500 * 1024 * 1024)) * 100);
-
-    diskIo = {
-      readBytesPerSec:  Math.round(readBPS),
-      writeBytesPerSec: Math.round(writeBPS),
-      readIOPS:         Math.round(readIops),
-      writeIOPS:        Math.round(writeIops),
-      utilization:      Math.round(utilization * 10) / 10,
-    };
-  }
-
-  void 0; // placeholder
-  // ── Mount entries ──────────────────────────────────────────────────────────
   // Filter out pseudo-filesystems (tmpfs, devfs, etc.) that have 0 total size.
-
   const mounts: DiskMount[] = fsSizes
     .filter(fs => fs.size > 0)
     .map(fs => ({
@@ -64,13 +78,12 @@ export async function fetchDiskMetrics(): Promise<DiskMetrics> {
       used:    fs.used   ?? 0,
       free:    (fs.size ?? 0) - (fs.used ?? 0),
       percent: fs.use    ?? 0,
-      io:      diskIo,   // same IO object for all mounts (aggregate only for now)
     }));
 
   return {
     mounts,
-    totalReadBytesPerSec:  diskIo?.readBytesPerSec  ?? 0,
-    totalWriteBytesPerSec: diskIo?.writeBytesPerSec ?? 0,
+    io: diskIo,
+    ioSupported: IO_SUPPORTED,
     timestamp: now,
   };
 }
