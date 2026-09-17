@@ -110,6 +110,14 @@ export function createUsageHistory(getManaged: () => ManagedProcess[]): {
   };
 }
 
+/** Smallest 1 / 2 / 2.5 / 5 × 10^n at or above `v`, never below `floor`. Exported for tests. */
+export function niceCeil(v: number, floor: number): number {
+  if (!(v > floor)) return floor;
+  const exp = 10 ** Math.floor(Math.log10(v));
+  const f = v / exp;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * exp;
+}
+
 function pidsOf(target: DetailTarget, managed: ManagedProcess | undefined): Set<number> {
   if (!managed) return new Set([target.pid]);
   const pids = managed.pids ?? (managed.pid !== null ? [managed.pid] : []);
@@ -198,25 +206,27 @@ export function ProcessDetailPanel({ target, width, height, getManaged, logManag
   const chartW = twoUp ? Math.floor((w - 3) / 2) : w;
   const cpuVals = series.cpu.last(chartW);
   const memVals = series.mem.last(chartW);
-  const cpuMax = Math.max(10, Math.ceil(series.cpu.maxOfLast(chartW) / 10) * 10);
-  const memMax = Math.max(1, series.mem.maxOfLast(chartW) * 1.15);
+  // 0-based scales that fit the visible data, so low usage still shows a shape.
+  const cpuMax = niceCeil(Math.max(series.cpu.maxOfLast(chartW), current?.cpu ?? 0) * 1.2, 1);
+  const MB = 1024 * 1024;
+  const memMax = niceCeil((Math.max(series.mem.maxOfLast(chartW), current?.memory ?? 0) * 1.2) / MB, 1) * MB;
 
-  const chartTitle = (name: string, value: string, peakText: string, color: InkColor): React.ReactElement => (
+  const chartTitle = (name: string, value: string, peakText: string, scaleText: string, color: InkColor): React.ReactElement => (
     <Text wrap="truncate">
       <Text color={color} bold>{name}</Text>
       <Text bold>  {value}</Text>
-      <Text color={MUTED}>  peak {peakText}</Text>
+      <Text color={MUTED}>  peak {peakText} · scale 0–{scaleText}</Text>
     </Text>
   );
   const cpuBlock = (
     <Box flexDirection="column" width={chartW}>
-      {chartTitle('CPU', current ? `${current.cpu.toFixed(1)}%` : '—', `${Math.max(series.peak.cpu, current?.cpu ?? 0).toFixed(1)}%`, ACCENT.cpu)}
+      {chartTitle('CPU', current ? `${current.cpu.toFixed(1)}%` : '—', `${Math.max(series.peak.cpu, current?.cpu ?? 0).toFixed(1)}%`, `${cpuMax}%`, ACCENT.cpu)}
       <AreaChart values={cpuVals} width={chartW} height={chartRows} max={cpuMax} color={ACCENT.cpu} />
     </Box>
   );
   const memBlock = (
     <Box flexDirection="column" width={chartW}>
-      {chartTitle('Memory', current ? formatBytes(current.memory) : '—', formatBytes(Math.max(series.peak.memory, current?.memory ?? 0)), ACCENT.memory)}
+      {chartTitle('Memory', current ? formatBytes(current.memory) : '—', formatBytes(Math.max(series.peak.memory, current?.memory ?? 0)), formatBytes(memMax, 0), ACCENT.memory)}
       <AreaChart values={memVals} width={chartW} height={chartRows} max={memMax} color={ACCENT.memory} />
     </Box>
   );

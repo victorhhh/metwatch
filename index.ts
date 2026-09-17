@@ -95,7 +95,8 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
   const processManager = createProcessManager(
     config,
     () => panelVisibility.processes,
-    () => new Set(launcher.getAll().flatMap(p => (p.pid !== null ? [p.pid] : []))),
+    // Every instance of cluster apps, so none drops out of the list when the machine is busy.
+    () => new Set(launcher.getAll().flatMap(p => (p.pids && p.pids.length > 0 ? p.pids : p.pid !== null ? [p.pid] : []))),
   );
 
   metricsManager.start();

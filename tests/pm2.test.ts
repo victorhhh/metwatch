@@ -91,6 +91,9 @@ describe('PM2 model', () => {
     });
     expect(web.runtime).toMatchObject({ heapUsedBytes: 2 * Math.round(6.5 * 1024 * 1024), eventLoopLagMs: 4.2, memoryBytes: 100_000_000 });
     expect(apps[0]).toMatchObject({ status: 'crashed', pid: null, exitCode: 2 });
+    // PM2's CPU is per core (1.5% × 2 instances); MetWatch reports a share of the machine.
+    expect(web.runtime?.cpuPercent).toBe(3);
+    expect(toManagedProcesses(instances.filter(i => i !== null), 4)[1]!.runtime?.cpuPercent).toBe(0.8);
 
     const serialized = JSON.stringify(apps);
     expect(serialized).not.toContain('hunter2');
@@ -225,6 +228,24 @@ describe('PM2 source against a fake daemon', () => {
     await Bun.sleep(80);
     expect(events).toContain('crashed:pm2:web:3');
     expect(events).toContain('restarted:pm2:web');
+
+    // Requested restart on Windows: two exits with code 1 ("stopping", then
+    // "stopped") must not count as a crash.
+    events.length = 0;
+    fake.publish('process:event', { event: 'exit', process: { name: 'web', pm_id: 0, status: 'stopping', exit_code: 1 } });
+    fake.publish('process:event', { event: 'exit', process: { name: 'web', pm_id: 0, status: 'stopped', exit_code: 1 } });
+    await Bun.sleep(80);
+    fake.setProcesses([withLog(web(502, 2))]);
+    fake.publish('process:event', { event: 'online', process: { name: 'web', pm_id: 0 } });
+    await Bun.sleep(80);
+    expect(events.filter(e => e.startsWith('crashed'))).toEqual([]);
+    expect(events).toContain('restarted:pm2:web');
+
+    // A crash is a single "stopped" exit with no "stopping" before it.
+    events.length = 0;
+    fake.publish('process:event', { event: 'exit', process: { name: 'web', pm_id: 0, status: 'stopped', exit_code: 1 } });
+    await Bun.sleep(80);
+    expect(events).toContain('crashed:pm2:web:1');
 
     // Actions go through RPC with correct arity (the fake drops short calls)
     expect(await source.reload('pm2:web')).toContain('one instance at a time');

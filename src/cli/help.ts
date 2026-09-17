@@ -8,8 +8,9 @@ MetWatch — terminal process monitoring & management tool
 Usage:
   mw [command] [options]
 
-Dashboard:
-  monitor                  Open the TUI dashboard (default command)
+Dashboards:
+  monitor                  Open the terminal dashboard (default command)
+  web                      Open the web dashboard in your browser (local only)
   start <file>             Run a script as a managed process (TUI, or --detach)
 
 Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
@@ -24,7 +25,6 @@ Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
   daemon start|stop|status Run managed processes in the background, no TUI
 
 System & agents:
-  web                      Open the web dashboard (local only)
   snapshot                 Print system metrics and top processes once
   mcp                      Run an MCP server over stdio for AI agents
 
@@ -36,7 +36,8 @@ Options:
 Exit codes: 0 success · 1 failure · 2 usage error
 
 Examples:
-  mw                                   Open the dashboard
+  mw                                   Open the terminal dashboard
+  mw web                               Open the web dashboard (PM2 apps included)
   mw start server.ts --name api --detach
   mw wait api --port 3000 --timeout 30s
   mw logs api --since 5m --grep error --json

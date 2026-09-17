@@ -6,26 +6,75 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#requirements)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/victorhhh/metwatch/pulls)
 
-**MetWatch** is a terminal-based (TUI) process monitoring and management tool — like `htop` and PM2 combined in a single dashboard. It gives you realtime CPU, memory, disk, and network metrics alongside a full process table and managed process lifecycle (start / restart / stop / logs) without leaving your terminal.
+**MetWatch** is a process monitor and manager with **two dashboards: one in your terminal and one in your browser**. Think `htop` + PM2 in one tool: realtime CPU, memory, disk and network, a full process table, and managed processes with restarts, logs, history and alerts. Already using PM2? Your PM2 apps show up automatically.
 
-![MetWatch dashboard screenshot](./assets/screenshot.png)
+```bash
+bun add -g metwatch
+mw web      # web dashboard in your browser
+mw          # terminal dashboard
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/web-overview-dark.png">
+  <img alt="MetWatch web dashboard: live CPU, memory, disk and network, managed processes including PM2 apps, recent events and system load" src="./assets/web-overview-light.png">
+</picture>
+
+---
+
+## ✨ Web dashboard — `mw web`
+
+**A free, modern dashboard for your processes and PM2 apps, running on your own machine.** One command, no account, no cloud, no agent to install.
+
+![MetWatch web dashboard: process detail with CPU and memory charts, logs, details and events](./assets/web-process.png)
+
+- **Overview** — live CPU, memory, disk and network with trends, your processes at a glance, recent events and system load
+- **Processes** — MetWatch and PM2 apps together (cluster apps as `×N`), search and filters, **restart / reload / stop** with confirmation
+- **Process detail** — CPU and memory charts (live, 1h, 6h, 24h), heap and event-loop lag, restarts, uptime, live logs and events
+- **Logs** — every process in one live stream, with search, per-process and stdout/stderr filters, pause and resume
+- **Events & alerts** — starts, crashes, restarts, crash loops and memory alerts (also sent to Slack, Discord or any webhook)
+- **System** — per-core load, disks, network interfaces, top processes
+- **Light and dark** — follows your system theme; works on mobile screens too
+- **Private by default** — listens on `127.0.0.1` only, with a one-time link per run
+
+| | PM2 on its own | PM2 + MetWatch |
+|---|---|---|
+| Web dashboard | PM2 Plus: hosted service, account and `pm2 link` | `mw web`: local, free, no account |
+| Terminal dashboard | `pm2 monit` | Full system + processes dashboard with charts and a details view |
+| CPU / memory history | PM2 Plus | 24h per process, in both dashboards and `mw history` |
+| Crash & memory alerts | PM2 Plus | Slack, Discord or JSON webhooks from your machine |
+| Logs | `pm2 logs` | Time and regex filters, web log viewer with search |
+| Wait until ready | — | `mw wait pm2:web --port 3000` |
+| AI agents | — | `--json` everywhere + MCP server |
+
+PM2 keeps running your apps exactly as before: MetWatch only reads them and can restart, reload or stop them. It never creates, deletes or kills PM2 apps.
+
+---
+
+## 🖥️ Terminal dashboard — `mw`
+
+For servers over SSH or when you live in the terminal: the whole machine and your processes in one screen, sized exactly to your terminal.
+
+![MetWatch terminal dashboard: CPU cores, memory, disk, network, managed and PM2 apps, process table and logs](./assets/screenshot.png)
+
+Press `Enter` on any process for its details: CPU and memory charts, heap and event-loop lag, latest logs, and restart / stop / reload.
+
+![MetWatch terminal process details: PM2 cluster app with CPU and memory charts and live logs](./assets/terminal-detail.png)
 
 ---
 
 ## Features
 
-- **Live dashboard** — CPU (per-core grid, history, busiest processes), memory (history, swap, top consumers), disks (usage, read/write rates), network (mirrored RX/TX chart, TCP connections)
+- **Web dashboard** — `mw web`: overview, processes with actions, per-process charts, logs, events and system pages, light/dark, local only
+- **Live terminal dashboard** — CPU (per-core grid, history, busiest processes), memory (history, swap, top consumers), disks (usage, read/write rates), network (mirrored RX/TX chart, TCP connections)
 - **Process table** — sortable, filterable (`/`), All / Watched modes, managed processes highlighted with status
+- **Process details** — press `Enter` on any process for CPU/memory charts, status, logs and restart / stop / reload in one view
 - **Managed processes** — like PM2: run scripts with auto-restart and exponential back-off, in the dashboard or in a **background daemon** that survives closing the terminal
 - **Managed panel** — CPU, memory, uptime and restarts per process; heap and event-loop lag for Node/Bun with `--inspect`
-- **Process details** — press `Enter` on any process for CPU/memory charts, status, logs and restart / stop / reload in one view
-- **Web dashboard** — `mw web` opens a modern local dashboard (light/dark) with charts, logs, events and process actions, including PM2 apps
-- **Logs** — buffered stdout/stderr, live in the dashboard or from the CLI with time and regex filters
-- **Works with PM2** — apps of a running PM2 daemon show up automatically as `pm2:<app>`: dashboard, logs with filters, `wait`, zero-downtime `reload`, alerts and MCP tools, without replacing PM2
+- **Logs** — buffered stdout/stderr, live in the dashboards or from the CLI with time and regex filters
+- **Works with PM2** — apps of a running PM2 daemon show up automatically as `pm2:<app>`: both dashboards, logs with filters, `wait`, zero-downtime `reload`, alerts and MCP tools, without replacing PM2
 - **Alerts & history** — webhooks (Slack, Discord, JSON) on crashes, crash loops and memory limits; per-process CPU/memory history for 24h
 - **Agent friendly** — `--json` output, stable exit codes, `mw wait` for readiness, and a built-in **MCP server** for AI agents and editors
-- **Lightweight** — non-overlapping polling, one persistent PowerShell session on Windows instead of a process per poll
-- **Responsive layout** — panels size to the terminal exactly; toggle panels with a single key
+- **Lightweight** — non-overlapping polling, one persistent PowerShell session on Windows instead of a process per poll; the web dashboard only collects data while a browser is open
 
 ---
 
@@ -79,7 +128,10 @@ bun run start
 ## Quick Start
 
 ```bash
-# Open the live dashboard
+# Open the web dashboard (starts the background daemon if needed)
+mw web
+
+# Or the terminal dashboard
 mw
 
 # Run a server and watch it in the dashboard (stops when you quit)
@@ -108,6 +160,19 @@ Run `mw help <command>` for every flag. Commands that talk to managed processes 
 ### `mw` / `mw monitor`
 
 Open the dashboard. If a daemon is running, the dashboard **attaches** to it: you see and control its processes, and quitting leaves them running. Without an interactive terminal (pipes, CI, agents) it prints a snapshot instead of failing.
+
+### `mw web` — web dashboard
+
+Opens the web dashboard in your browser: overview with live CPU, memory, disk and network; processes (MetWatch and PM2) with search, filters, restart / reload / stop; a detail page per process with CPU and memory charts (live, or 1h / 6h / 24h from the history), logs and events; a log viewer with search; the event log; and a system page with cores, disks, interfaces and top processes. It follows your system's light/dark theme, with a toggle.
+
+It starts the daemon if needed (the dashboard reads everything from it), listens on `127.0.0.1:9615` (`--port <n>`; if that port is taken it picks a free one) and opens the browser (`--no-open` just prints the link). `Ctrl+C` stops the web server; the daemon and its processes keep running.
+
+It is **local only**: it binds to `127.0.0.1`, and each run prints a private link with a one-time token that is swapped for a session cookie. Requests from other sites or host names are rejected. Don't share the link while `mw web` runs.
+
+```bash
+mw web                 # open the dashboard
+mw web --no-open       # print the link only
+```
 
 ### `mw start <file>`
 
@@ -181,19 +246,6 @@ Block until a process is ready; exit `0` when ready, `1` if it crashes, stops or
 
 ```bash
 mw start server.ts --name api --detach && mw wait api --log "listening on" --port 3000
-```
-
-### `mw web`
-
-Opens the web dashboard in your browser: overview with live CPU, memory, disk and network; processes (MetWatch and PM2) with search, filters, restart / reload / stop; a detail page per process with CPU and memory charts (live, or 1h / 6h / 24h from the history), logs and events; a log viewer with search; the event log; and a system page with cores, disks, interfaces and top processes. It follows your system's light/dark theme, with a toggle.
-
-It starts the daemon if needed (the dashboard reads everything from it), listens on `127.0.0.1:9615` (`--port <n>`; if that port is taken it picks a free one) and opens the browser (`--no-open` just prints the link). `Ctrl+C` stops the web server; the daemon and its processes keep running.
-
-It is **local only**: it binds to `127.0.0.1`, and each run prints a private link with a one-time token that is swapped for a session cookie. Requests from other sites or host names are rejected. Don't share the link while `mw web` runs.
-
-```bash
-mw web                 # open the dashboard
-mw web --no-open       # print the link only
 ```
 
 ### `mw snapshot`

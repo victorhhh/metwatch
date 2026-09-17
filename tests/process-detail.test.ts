@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createUsageHistory, sampleFor } from '../src/ui/widgets/process-detail.widget.tsx';
+import { createUsageHistory, niceCeil, sampleFor } from '../src/ui/widgets/process-detail.widget.tsx';
 import type { ProcessInfo } from '../src/types/process.types.ts';
 import type { ManagedProcess } from '../src/types/managed-process.types.ts';
 
@@ -43,5 +43,13 @@ describe('process detail sampling', () => {
     history.sample([proc(1, 50, 500)]);
     expect(history.get('api')!.cpu.last(1)).toEqual([0]);
     expect(history.get('api')!.peak.cpu).toBe(0);
+  });
+
+  test('chart scales round up and respect a floor', () => {
+    expect(niceCeil(0.24, 1)).toBe(1);
+    expect(niceCeil(3.1, 1)).toBe(5);
+    expect(niceCeil(12, 1)).toBe(20);
+    expect(niceCeil(211, 1)).toBe(250);
+    expect(niceCeil(0, 1)).toBe(1);
   });
 });

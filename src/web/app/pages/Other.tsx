@@ -108,7 +108,7 @@ export function SystemPage(): React.ReactElement {
       <div className="grid grid-2">
         <Card title="Network" sub={net?.tcp ? `${net.tcp.established} established · ${net.tcp.listening} listening` : undefined}>
           <TimeSeriesChart
-            title="Network throughput" height={200} format={v => rate(v)}
+            title="Network throughput" height={200} format={v => rate(v)} unit={1024}
             series={[
               { id: 'rx', label: 'Download', color: 'var(--series-1)', points: history.map(s => ({ t: s.at, v: s.rx })) },
               { id: 'tx', label: 'Upload', color: 'var(--series-2)', points: history.map(s => ({ t: s.at, v: s.tx })) },

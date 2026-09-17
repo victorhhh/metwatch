@@ -35,3 +35,6 @@ Desktop.ini
 
 # MetWatch internals
 AGENTS.md
+
+# Git Bash crash dumps (Windows)
+*.stackdump

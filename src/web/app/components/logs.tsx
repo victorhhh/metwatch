@@ -58,11 +58,27 @@ export function LogViewer({ lines, sources, fixedSource, height = 'tall' }: {
     if (el && atBottom.current && !paused) el.scrollTop = el.scrollHeight;
   }, [visible, paused]);
 
+  // Only a scroll the user starts (wheel, touch, keys, scrollbar drag) may stop
+  // following; layout changes such as a window resize also fire scroll events.
+  const userScrollUntil = useRef(0);
+  const markUserScroll = (): void => { userScrollUntil.current = Date.now() + 800; };
+
   const onScroll = (): void => {
     const el = box.current;
     if (!el) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    if (Date.now() < userScrollUntil.current) atBottom.current = bottom;
+    else if (atBottom.current && !bottom && !paused) el.scrollTop = el.scrollHeight;
   };
+
+  // Stay pinned to the latest line when the box changes size.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => { if (atBottom.current) el.scrollTop = el.scrollHeight; });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const colorOf = (id: string): string => SERIES[Math.max(0, sources.indexOf(id)) % SERIES.length]!;
   const showSource = !fixedSource;
@@ -90,7 +106,10 @@ export function LogViewer({ lines, sources, fixedSource, height = 'tall' }: {
           {paused ? <IconPlay size={13} /> : <IconPause size={13} />}{paused ? 'Resume' : 'Pause'}
         </button>
       </div>
-      <div ref={box} className={`logs ${height}`} onScroll={onScroll} role="log" aria-live="off">
+      <div
+        ref={box} className={`logs ${height}`} onScroll={onScroll} role="log" aria-live="off" tabIndex={0}
+        onWheel={markUserScroll} onTouchMove={markUserScroll} onPointerDown={markUserScroll} onKeyDown={markUserScroll}
+      >
         {visible.length === 0 ? (
           <div className="logs-empty">{lines.length === 0 ? 'No output yet.' : 'No lines match the filters.'}</div>
         ) : (

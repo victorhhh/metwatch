@@ -1,7 +1,7 @@
 {
   "name": "metwatch",
   "version": "0.4.0",
-  "description": "Terminal process monitoring & management tool — like htop + PM2 in your terminal",
+  "description": "Process monitor & manager with a terminal and a local web dashboard — like htop + PM2, works with your existing PM2 apps",
   "license": "MIT",
   "author": "elhuguito",
   "repository": {
@@ -32,7 +32,11 @@
     "pm2",
     "bun",
     "terminal",
-    "dashboard"
+    "dashboard",
+    "web-dashboard",
+    "pm2-dashboard",
+    "process-manager",
+    "mcp"
   ],
   "engines": {
     "bun": ">=1.0.0"

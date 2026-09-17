@@ -43,12 +43,14 @@ function pathFor(points: Array<{ x: number; y: number | null }>): string {
   return d;
 }
 
-export function TimeSeriesChart({ series, height = 200, format, yMax, empty = 'Waiting for data…', title }: {
+export function TimeSeriesChart({ series, height = 200, format, yMax, unit = 1, empty = 'Waiting for data…', title }: {
   series: Series[];
   height?: number;
   format: (v: number) => string;
   /** Fixed ceiling (e.g. 100 for percentages); otherwise a nice ceiling over the data. */
   yMax?: number;
+  /** Scale unit for round gridlines, e.g. 1024 ** 2 so memory ticks land on whole MB. */
+  unit?: number;
   empty?: string;
   title: string;
 }): React.ReactElement {
@@ -76,7 +78,7 @@ export function TimeSeriesChart({ series, height = 200, format, yMax, empty = 'W
   const span = Math.max(1, t1 - t0);
   const dataMax = Math.max(0, ...series.flatMap(s => s.points.map(p => p.v ?? 0)));
   // Pick a round step first so all four gridlines land on round values.
-  const max = yMax ?? niceCeil((dataMax * 1.1) / 4) * 4;
+  const max = yMax ?? niceCeil((dataMax * 1.1) / 4 / unit) * 4 * unit;
   const x = (t: number): number => left + ((t - t0) / span) * plotW;
   const y = (v: number): number => top + plotH - (Math.min(v, max) / max) * plotH;
   const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => f * max);

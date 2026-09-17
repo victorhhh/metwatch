@@ -23,6 +23,7 @@ import { createPoller, type PollerHandle } from '../../core/poller.ts';
 import type { LogLine } from '../../core/log-manager.ts';
 import { PM2_PREFIX, type ManagedProcess } from '../../types/managed-process.types.ts';
 import { connectPm2Bus, connectPm2Rpc, pm2Endpoints, type Pm2Bus, type Pm2Rpc } from './client.ts';
+import os from 'os';
 import { parseInstance, parseLogTail, toManagedProcesses, type Pm2Instance } from './model.ts';
 
 const TAIL_BYTES = 256 * 1024;
@@ -71,6 +72,9 @@ async function readTail(path: string, maxLines: number): Promise<Array<{ line: s
 type Rec = Record<string, unknown>;
 const asRec = (v: unknown): Rec | null => (typeof v === 'object' && v !== null ? (v as Rec) : null);
 
+/** How long to wait for PM2's second exit event after a "stopping" one. */
+const STOPPING_SETTLE_MS = 3_000;
+
 export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
   const endpoints = opts.endpoints ?? pm2Endpoints();
   const retryMs = opts.retryMs ?? 15_000;
@@ -84,6 +88,8 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
   let running = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let poller: PollerHandle | null = null;
+  // Instances PM2 is stopping on request (stop / restart / reload), by "<id>#<pm_id>".
+  const stopping = new Map<string, ReturnType<typeof setTimeout>>();
 
   // ── Refresh (coalesced) ───────────────────────────────────────────────────
   let inFlight: Promise<void> | null = null;
@@ -93,7 +99,7 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
     if (!rpc) return;
     const list = await rpc.getMonitorData();
     instances = list.map(parseInstance).filter((i): i is Pm2Instance => i !== null);
-    apps = new Map(toManagedProcesses(instances).map(p => [p.name, p]));
+    apps = new Map(toManagedProcesses(instances, os.cpus().length).map(p => [p.name, p]));
 
     if (opts.emitHistoryLines) {
       for (const name of apps.keys()) {
@@ -141,6 +147,28 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
     if (topic !== 'process:event') return;
 
     const event = typeof data?.['event'] === 'string' ? data['event'] : '';
+    const exitCode = typeof proc?.['exit_code'] === 'number' ? proc['exit_code'] : null;
+
+    // A requested stop or restart sends 'exit' twice: first with status
+    // "stopping", then "stopped". On Windows both carry exit code 1, like a
+    // crash, so only an exit without a preceding "stopping" is a crash.
+    let requested = false;
+    if (event === 'exit') {
+      const key = `${id}#${typeof proc?.['pm_id'] === 'number' ? proc['pm_id'] : ''}`;
+      if (proc?.['status'] === 'stopping') {
+        clearTimeout(stopping.get(key));
+        // If the second exit never comes, settle it as a requested exit.
+        stopping.set(key, setTimeout(() => { stopping.delete(key); void onRequestedExit(id); }, STOPPING_SETTLE_MS));
+        return;
+      }
+      const timer = stopping.get(key);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        stopping.delete(key);
+        requested = true;
+      }
+    }
+
     const before = apps.get(id);
     try {
       await refresh();
@@ -148,7 +176,6 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
       return;
     }
     const after = apps.get(id);
-    const exitCode = typeof proc?.['exit_code'] === 'number' ? proc['exit_code'] : null;
 
     switch (event) {
       case 'online':
@@ -158,8 +185,8 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
         }
         return;
       case 'exit':
-        // A non-zero exit is a crash; signals and code 0 are stops/restarts.
-        if (exitCode !== null && exitCode !== 0) {
+        // A non-zero exit is a crash; signals, code 0 and requested exits are stops/restarts.
+        if (!requested && exitCode !== null && exitCode !== 0) {
           bus.emit('managed:crashed', { id, exitCode, restarts: after?.restarts ?? before?.restarts ?? 0 });
         } else if (!after || after.status === 'stopped') {
           bus.emit('managed:stopped', { id });
@@ -176,6 +203,21 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
     }
   }
 
+  function clearStopping(): void {
+    for (const timer of stopping.values()) clearTimeout(timer);
+    stopping.clear();
+  }
+
+  async function onRequestedExit(id: string): Promise<void> {
+    try {
+      await refresh();
+    } catch {
+      return;
+    }
+    const app = apps.get(id);
+    if (!app || app.status === 'stopped') bus.emit('managed:stopped', { id });
+  }
+
   // ── Connection lifecycle ──────────────────────────────────────────────────
   function disconnect(): void {
     const gone = [...apps.keys()];
@@ -187,6 +229,7 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
     poller = null;
     apps = new Map();
     instances = [];
+    clearStopping();
     for (const id of gone) bus.emit('managed:stopped', { id });
     scheduleRetry();
   }
@@ -273,6 +316,7 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = null;
       poller?.stop();
+      clearStopping();
       rpc?.close();
       events?.close();
       rpc = null;

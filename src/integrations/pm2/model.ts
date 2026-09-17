@@ -119,8 +119,11 @@ function sumOrNull(values: Array<number | null>): number | null {
  * Aggregate instances into one ManagedProcess per app. The app status is the
  * "worst" instance status, except that an app is running as long as any
  * instance is online.
+ *
+ * PM2 reports CPU as a percentage of one core; MetWatch's process list uses a
+ * share of the whole machine, so it is divided by `coreCount` to match.
  */
-export function toManagedProcesses(instances: Pm2Instance[]): ManagedProcess[] {
+export function toManagedProcesses(instances: Pm2Instance[], coreCount = 1): ManagedProcess[] {
   const byName = new Map<string, Pm2Instance[]>();
   for (const i of instances) {
     const list = byName.get(i.name) ?? [];
@@ -152,7 +155,7 @@ export function toManagedProcesses(instances: Pm2Instance[]): ManagedProcess[] {
     if (heapTotal !== null) runtime.heapTotalBytes = heapTotal;
     if (lags.length > 0) runtime.eventLoopLagMs = Math.max(...lags);
     if (lags95.length > 0) runtime.eventLoopLagP95Ms = Math.max(...lags95);
-    if (cpu !== null) runtime.cpuPercent = cpu;
+    if (cpu !== null) runtime.cpuPercent = Math.round((cpu / Math.max(1, coreCount)) * 10) / 10;
     if (memory !== null) runtime.memoryBytes = memory;
 
     out.push({

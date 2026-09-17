@@ -121,7 +121,7 @@ export function ProcessDetail({ name }: { name: string }): React.ReactElement {
         </Card>
         <Card title="Memory">
           <TimeSeriesChart
-            title="Memory" height={200} format={v => bytes(v, 0)}
+            title="Memory" height={200} format={v => bytes(v, 0)} unit={1024 * 1024}
             series={[{ id: 'mem', label: 'Memory', color: 'var(--series-2)', points: points.map(p => ({ t: p.at, v: p.memory })) }]}
             empty={range === 'live' ? 'Collecting…' : 'No samples in this range yet'}
           />
