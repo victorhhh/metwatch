@@ -17,6 +17,7 @@ import {
   type AlertWebhook,
   type IntegrationsConfig,
   type WebConfig,
+  type HistoryConfig,
   type ResolvedConfig,
   type WatchedProcess,
   type PanelVisibility,
@@ -268,6 +269,20 @@ function parseWeb(v: unknown, warnings: string[]): WebConfig {
   return out;
 }
 
+function parseHistory(v: unknown, warnings: string[]): HistoryConfig {
+  const out: HistoryConfig = { ...DEFAULT_CONFIG.history };
+  if (!isRecord(v)) {
+    warnings.push('history must be an object');
+    return out;
+  }
+  if (v['retentionDays'] !== undefined) {
+    const days = v['retentionDays'];
+    if (typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= 3650) out.retentionDays = days;
+    else warnings.push('history.retentionDays must be an integer between 1 and 3650');
+  }
+  return out;
+}
+
 function defaultConfig(): ResolvedConfig {
   return {
     ...DEFAULT_CONFIG,
@@ -275,6 +290,7 @@ function defaultConfig(): ResolvedConfig {
     alerts: parseAlerts({}, []),
     integrations: { ...DEFAULT_CONFIG.integrations },
     web: { ...DEFAULT_CONFIG.web },
+    history: { ...DEFAULT_CONFIG.history },
   };
 }
 
@@ -321,6 +337,9 @@ export function resolveConfig(raw: unknown): ConfigResult {
   }
   if (raw['web'] !== undefined) {
     config.web = parseWeb(raw['web'], warnings);
+  }
+  if (raw['history'] !== undefined) {
+    config.history = parseHistory(raw['history'], warnings);
   }
 
   return { config, warnings };

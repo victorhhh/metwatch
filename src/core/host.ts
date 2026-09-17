@@ -16,7 +16,7 @@ import { createLogManager, type LogManagerHandle } from './log-manager.ts';
 import { createRuntimeManager, extractInspectorUrl, type RuntimeManagerHandle } from './runtime-manager.ts';
 import { createRegistry, type RegistryHandle } from './registry.ts';
 import { createMonitor, type MonitorHandle, type MonitorStore } from './monitor.ts';
-import { createFileMonitorStore } from './monitor-store.ts';
+import { createHistoryStore } from './history-db.ts';
 import { mergeDefs } from './saved.ts';
 import { startIpcServer, type IpcServerHandle } from './ipc-server.ts';
 import { removeRuntimeMetrics } from './state-manager.ts';
@@ -37,8 +37,10 @@ export interface HostOptions {
   endpoint?: string;
   /** Processes that can be started by name but don't start automatically (saved with `mw save`). */
   known?: ManagedProcessDef[];
-  /** Where history and events persist. Default: monitor.json in the data dir; null keeps them in memory. */
+  /** Where history and events persist. Default: the SQLite database in the data dir; null keeps them in memory. */
   store?: MonitorStore | null;
+  /** Days of history to keep on disk (config history.retentionDays). */
+  retentionDays?: number;
 }
 
 export interface WebInfo {
@@ -81,7 +83,9 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
       })
     : null;
   const registry  = createRegistry(launcher, pm2);
-  const store     = opts.store === undefined ? createFileMonitorStore() : opts.store;
+  const store     = opts.store === undefined
+    ? createHistoryStore(opts.retentionDays !== undefined ? { retentionDays: opts.retentionDays } : {})
+    : opts.store;
   const monitor   = createMonitor({ managed: registry, alerts: config.alerts, hostname: os.hostname(), ...(store ? { store } : {}) });
   const startedAt = Date.now();
   const unsubs: Array<() => void> = [];

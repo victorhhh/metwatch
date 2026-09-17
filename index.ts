@@ -106,7 +106,10 @@ export async function main(extraDefs: ManagedProcessDef[] = [], opts: MainOption
     // Merge managed process defs: config-defined + CLI-supplied (CLI wins by name)
     const cliNames   = new Set(extraDefs.map(d => d.name));
     const mergedDefs = [...config.managedProcesses.filter(d => !cliNames.has(d.name)), ...extraDefs];
-    const host = await createHost({ config, defs: mergedDefs, known: loadSavedProcesses().defs, mode: 'tui', version: getVersion() });
+    const host = await createHost({
+      config, defs: mergedDefs, known: loadSavedProcesses().defs, mode: 'tui', version: getVersion(),
+      retentionDays: config.history.retentionDays,
+    });
     source = { launcher: host.launcher, logManager: host.logManager, close: host.stop };
   }
   const { launcher, logManager } = source;

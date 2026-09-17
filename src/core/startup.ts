@@ -21,10 +21,9 @@ export interface StartupInput {
   appData?: string;
   /** XDG_CONFIG_HOME (Linux) */
   xdgConfig?: string;
-  /** Runtime executable (bun) */
-  bun:      string;
-  /** bin/mw.ts */
-  script:   string;
+  /** How to run MetWatch: the compiled binary, or bun plus bin/mw.ts */
+  exec:     string;
+  execArgs: string[];
   /** Daemon working directory (its metwatch.config.json) */
   cwd:      string;
   /** PATH for the daemon, so managed processes find node, python… */
@@ -52,7 +51,7 @@ const systemdQuote = (s: string): string => `"${systemdEscape(s).replace(/\\/g, 
 const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export function startupPlan(input: StartupInput): StartupPlan | { error: string } {
-  const args = daemonArgs(input.cwd, { resurrect: true, ...(input.web ? { web: true } : {}) });
+  const args = [...input.execArgs, ...daemonArgs(input.cwd, { resurrect: true, ...(input.web ? { web: true } : {}) })];
 
   switch (input.platform) {
     case 'win32': {
@@ -60,12 +59,12 @@ export function startupPlan(input: StartupInput): StartupPlan | { error: string 
       const file = join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'MetWatch.cmd');
       // `daemon start` spawns the daemon hidden and exits, so the minimized
       // window only exists for a moment.
-      const startArgs = ['daemon', 'start', '--resurrect', '--cwd', input.cwd, ...(input.web ? ['--web'] : [])];
+      const startArgs = [...input.execArgs, 'daemon', 'start', '--resurrect', '--cwd', input.cwd, ...(input.web ? ['--web'] : [])];
       const content = [
         '@echo off',
         'rem Created by `mw startup`. Remove with `mw startup remove`.',
         `cd /d ${cmdQuote(input.cwd)}`,
-        `start "" /min ${[input.bun, input.script, ...startArgs].map(cmdQuote).join(' ')}`,
+        `start "" /min ${[input.exec, ...startArgs].map(cmdQuote).join(' ')}`,
         '',
       ].join('\r\n');
       return {
@@ -88,7 +87,7 @@ export function startupPlan(input: StartupInput): StartupPlan | { error: string 
         // WorkingDirectory takes a plain path: quotes are rejected, spaces are fine.
         `WorkingDirectory=${systemdEscape(input.cwd)}`,
         `Environment=${systemdQuote(`PATH=${input.path}`)}`,
-        `ExecStart=${[input.bun, input.script, ...args].map(systemdQuote).join(' ')}`,
+        `ExecStart=${[input.exec, ...args].map(systemdQuote).join(' ')}`,
         'Restart=on-failure',
         'RestartSec=10',
         '',
@@ -118,7 +117,7 @@ export function startupPlan(input: StartupInput): StartupPlan | { error: string 
         '  <key>Label</key><string>dev.metwatch.daemon</string>',
         '  <key>ProgramArguments</key>',
         '  <array>',
-        ...[input.bun, input.script, ...args].map(a => `    <string>${xml(a)}</string>`),
+        ...[input.exec, ...args].map(a => `    <string>${xml(a)}</string>`),
         '  </array>',
         `  <key>WorkingDirectory</key><string>${xml(input.cwd)}</string>`,
         '  <key>EnvironmentVariables</key>',

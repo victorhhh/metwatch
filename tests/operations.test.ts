@@ -22,7 +22,7 @@ const tmp = (): string => mkdtempSync(join(tmpdir(), 'mw-ops-'));
 
 describe('startup entries', () => {
   const base: StartupInput = {
-    platform: 'linux', home: '/home/ana', bun: '/home/ana/.bun/bin/bun', script: '/opt/mw/bin/mw.ts',
+    platform: 'linux', home: '/home/ana', exec: '/home/ana/.bun/bin/bun', execArgs: ['/opt/mw/bin/mw.ts'],
     cwd: '/srv/my app', path: '/usr/bin:/bin', web: true, logFile: '/home/ana/.local/state/metwatch/launchd.log',
   };
 
@@ -41,7 +41,7 @@ describe('startup entries', () => {
   });
 
   test('windows: Startup folder launcher using daemon start', () => {
-    const plan = startupPlan({ ...base, platform: 'win32', home: 'C:\\Users\\Ana', appData: 'C:\\Users\\Ana\\AppData\\Roaming', bun: 'C:\\bun\\bun.exe', script: 'C:\\mw\\bin\\mw.ts', cwd: 'C:\\apps\\shop', web: false });
+    const plan = startupPlan({ ...base, platform: 'win32', home: 'C:\\Users\\Ana', appData: 'C:\\Users\\Ana\\AppData\\Roaming', exec: 'C:\\bun\\bun.exe', execArgs: ['C:\\mw\\bin\\mw.ts'], cwd: 'C:\\apps\\shop', web: false });
     if ('error' in plan) throw new Error(plan.error);
     expect(plan.file).toEndWith(join('Start Menu', 'Programs', 'Startup', 'MetWatch.cmd'));
     expect(plan.content).toContain('start "" /min "C:\\bun\\bun.exe" "C:\\mw\\bin\\mw.ts" "daemon" "start" "--resurrect" "--cwd" "C:\\apps\\shop"');
@@ -56,6 +56,13 @@ describe('startup entries', () => {
     expect(plan.content).toContain('<string>/Users/ana/R&amp;D</string>');
     expect(plan.content).toContain('<key>RunAtLoad</key><true/>');
     expect(plan.enable[0]).toEqual(['launchctl', 'load', '-w', plan.file]);
+  });
+
+
+  test('a compiled binary launches itself, with no script argument', () => {
+    const plan = startupPlan({ ...base, exec: '/usr/local/bin/mw', execArgs: [] });
+    if ('error' in plan) throw new Error(plan.error);
+    expect(plan.content).toContain('ExecStart="/usr/local/bin/mw" "__daemon" "--cwd" "/srv/my app" "--web" "--resurrect"');
   });
 
   test('unsupported platforms explain the alternative', () => {

@@ -52,6 +52,8 @@ import { audit } from './auth/audit.ts';
 import type { TlsMaterial } from './auth/certs.ts';
 import { findRemote, loadRemotes, requestJson, tlsOptions, request as remoteRequest, describeNetworkError, validRemoteName } from '../remote/client.ts';
 import type { ServerEntry, ServerSummary } from './protocol.ts';
+import { METRICS_CONTENT_TYPE, renderMetrics } from './metrics.ts';
+import { EMBEDDED_APP } from './app-bundle.generated.ts';
 
 const LIVE_TOPIC = 'live';
 const ACTIONS: readonly ProcessAction[] = ['restart', 'stop', 'reload'];
@@ -103,6 +105,14 @@ interface AppBundle {
 const ASSET_PREFIX = '/app/assets/';
 
 export async function buildApp(): Promise<AppBundle> {
+  // A compiled binary carries the built app; `bun run` builds it in memory.
+  if (EMBEDDED_APP) {
+    const assets = new Map<string, { body: Blob; type: string }>();
+    for (const [path, asset] of Object.entries(EMBEDDED_APP.assets)) {
+      assets.set(path, { body: new Blob([Buffer.from(asset.base64, 'base64')], { type: asset.type }), type: asset.type });
+    }
+    return { html: EMBEDDED_APP.html, assets };
+  }
   const result = await Bun.build({
     entrypoints: [resolve(import.meta.dir, 'app/index.html')],
     target: 'browser',
@@ -352,6 +362,19 @@ export async function startWebServer(opts: {
         } catch (err) {
           return json({ error: describeNetworkError(target.url, err) }, 502);
         }
+      }
+
+      // Prometheus scrape endpoint; same authentication as the API.
+      if (url.pathname === '/metrics') {
+        const who = principal(req);
+        if (!who) return new Response('Unauthorized\n', { status: 401, headers: { 'www-authenticate': 'Bearer', connection: 'close' } });
+        // summary() first: it also wakes metric sampling when nobody is watching.
+        const summary = await hub.summary();
+        const state = await hub.init();
+        const body = state.type === 'init'
+          ? renderMetrics({ version: opts.version, hostname: state.host.hostname, system: state.system, processes: state.processes, summary })
+          : '';
+        return new Response(body, { headers: { 'content-type': METRICS_CONTENT_TYPE, 'cache-control': 'no-store', connection: 'close' } });
       }
 
       if (url.pathname === '/ws' || url.pathname.startsWith('/api/')) {

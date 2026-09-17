@@ -136,17 +136,17 @@ describe('alerts & integrations config', () => {
 });
 
 describe('monitor persistence', () => {
-  test('history and events survive a restart through the store', async () => {
-    const { createFileMonitorStore, decodeMonitorState, encodeMonitorState } = await import('../src/core/monitor-store.ts');
-    const { mkdtempSync, writeFileSync } = await import('fs');
+  test('history and events survive a restart, and long ranges come from the database', async () => {
+    const { createHistoryStore } = await import('../src/core/history-db.ts');
+    const { mkdtempSync } = await import('fs');
     const { join } = await import('path');
     const { tmpdir } = await import('os');
-    const path = join(mkdtempSync(join(tmpdir(), 'mw-store-')), 'monitor.json');
-    const clock = { t: 10_000_000 };
+    const path = join(mkdtempSync(join(tmpdir(), 'mw-hist-')), 'metwatch.db');
+    const clock = { t: 10_000_000_000 };
     const list = [managed('api', 50 * 1024 * 1024)];
-    const make = () => createMonitor({
+    const make = (retentionMin = 60) => createMonitor({
       managed: { getAll: () => list }, alerts: { ...base, webhooks: [] }, hostname: 'box', sampleMs: 3_600_000,
-      now: () => clock.t, store: createFileMonitorStore(path),
+      now: () => clock.t, retentionMin, store: createHistoryStore({ path, retentionDays: 30 }),
     });
 
     const first = make();
@@ -163,19 +163,32 @@ describe('monitor persistence', () => {
     await second.sample();
     second.stop();
 
-    // Data older than the retention window is dropped on load.
-    clock.t += 25 * 60 * 60_000;
+    // Two hours later the in-memory window (1h) is empty, but the database still has both samples.
+    clock.t += 2 * 60 * 60_000;
     const third = make();
     third.start();
-    expect(third.history('api', 24 * 60)).toEqual([]);
+    expect(third.history('api', 60)).toEqual([]);
+    expect(third.history('api', 7 * 24 * 60)).toHaveLength(2);
+    expect(third.events({ limit: 10, since: clock.t - 7 * 24 * 60 * 60_000 }).map(e => e.kind)).toContain('crashed');
     third.stop();
+  });
 
-    // Corrupt or foreign files are ignored, not fatal.
-    writeFileSync(path, '{not json');
-    expect(createFileMonitorStore(path).load()).toBeNull();
-    expect(decodeMonitorState(JSON.stringify({ version: 1, history: { x: [[1, 'bad', 2], [2, 1, 3]] }, events: [{ at: 1, kind: 'nope' }] })))
-      .toEqual({ history: { x: [{ at: 2, cpu: 1, memory: 3 }] }, events: [] });
-    expect(decodeMonitorState(encodeMonitorState({ history: {}, events: [] }))).toEqual({ history: {}, events: [] });
+  test('the database prunes old rows and keeps queries per process', async () => {
+    const { createHistoryStore } = await import('../src/core/history-db.ts');
+    const store = createHistoryStore({ path: ':memory:', retentionDays: 1 });
+    const now = 1_000 * 86_400_000;
+    store.addSamples(now - 3 * 86_400_000, [{ name: 'api', cpu: 1, memory: 2 }]);
+    store.addSamples(now - 60_000, [{ name: 'api', cpu: 3, memory: 4 }, { name: 'jobs', cpu: 5, memory: 6 }]);
+    store.addEvent({ at: now - 3 * 86_400_000, kind: 'crashed', process: 'api', message: 'old' });
+    store.addEvent({ at: now - 60_000, kind: 'started', process: 'api', message: 'new' });
+
+    expect(store.history('api', 0)).toHaveLength(2);
+    expect(store.history('jobs', 0)).toEqual([{ at: now - 60_000, cpu: 5, memory: 6 }]);
+    expect(store.prune(now)).toBeGreaterThanOrEqual(2);
+    expect(store.history('api', 0)).toEqual([{ at: now - 60_000, cpu: 3, memory: 4 }]);
+    expect(store.events({ limit: 10 }).map(e => e.message)).toEqual(['new']);
+    expect(store.recent(now - 86_400_000).history['api']).toHaveLength(1);
+    store.close();
   });
 
   test('alerts can be replaced at runtime and tested', async () => {

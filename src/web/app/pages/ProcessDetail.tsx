@@ -16,7 +16,7 @@ import { EventList } from '../components/events.tsx';
 import { ProcessActions } from '../components/actions.tsx';
 import { IconBoxes, IconChevronLeft, IconCpu, IconMemory, IconPulse, IconRestart } from '../components/icons.tsx';
 
-type Range = 'live' | '60' | '360' | '1440';
+type Range = 'live' | '60' | '360' | '1440' | '10080' | '43200';
 
 export function ProcessDetail({ name }: { name: string }): React.ReactElement {
   const proc = useLive(s => s.processes.find(p => p.name === name));
@@ -103,7 +103,8 @@ export function ProcessDetail({ name }: { name: string }): React.ReactElement {
 
       <div className="toolbar">
         <Segmented label="Time range" value={range} onChange={setRange} options={[
-          { value: 'live', label: 'Live' }, { value: '60', label: '1h' }, { value: '360', label: '6h' }, { value: '1440', label: '24h' },
+          { value: 'live', label: 'Live' }, { value: '60', label: '1h' }, { value: '360', label: '6h' },
+          { value: '1440', label: '24h' }, { value: '10080', label: '7d' }, { value: '43200', label: '30d' },
         ]} />
         <span className="muted" style={{ fontSize: 12.5 }}>
           {range === 'live' ? 'Collected since this page opened' : 'Sampled once per minute by the MetWatch daemon'}

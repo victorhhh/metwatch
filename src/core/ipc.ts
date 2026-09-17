@@ -29,7 +29,8 @@ import { parseManagedProcessDef } from './config.ts';
 export const PROTOCOL_VERSION = 4;
 export const MAX_GREP_LENGTH = 200;
 export const MAX_SNAPSHOT_TOP = 100;
-export const MAX_HISTORY_MINUTES = 24 * 60;
+/** Up to 90 days; the instance keeps 24h in memory and the rest in its database. */
+export const MAX_HISTORY_MINUTES = 90 * 24 * 60;
 export const MAX_EVENTS_LIMIT = 500;
 
 export interface InstanceInfo {

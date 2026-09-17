@@ -1,16 +1,9 @@
 // ---------------------------------------------------------------------------
-// Monitor store — keeps history and events in <data dir>/monitor.json so they
-// survive restarts of the dashboard or daemon.
-//
-// Points are stored as [at, cpu, memory] tuples (a day of history for one
-// process is ~50 KB). Anything malformed is dropped on load instead of failing,
-// and writes are atomic.
+// Reader for monitor.json, the history file written before the SQLite
+// database (core/history-db.ts). Kept so an upgrade imports that data once.
 // ---------------------------------------------------------------------------
 
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
-import { dataDir, writeFileAtomic } from '../utils/paths.ts';
-import type { MonitorState, MonitorStore } from './monitor.ts';
+import type { MonitorState } from './monitor.ts';
 import type { HistoryPoint, MonitorEvent } from '../types/monitor.types.ts';
 
 const VERSION = 1;
@@ -20,9 +13,6 @@ type Tuple = [number, number | null, number | null];
 
 const numOrNull = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
 
-export function monitorStorePath(): string {
-  return join(dataDir(), 'monitor.json');
-}
 
 /** Encode state for disk. Exported for tests. */
 export function encodeMonitorState(state: MonitorState): string {
@@ -72,9 +62,3 @@ export function decodeMonitorState(text: string): MonitorState | null {
   return out;
 }
 
-export function createFileMonitorStore(path: string = monitorStorePath()): MonitorStore {
-  return {
-    load: () => (existsSync(path) ? decodeMonitorState(readFileSync(path, 'utf-8')) : null),
-    save: (state) => writeFileAtomic(path, encodeMonitorState(state)),
-  };
-}

@@ -38,3 +38,7 @@ AGENTS.md
 
 # Git Bash crash dumps (Windows)
 *.stackdump
+
+# Built binaries and the generated web bundle
+dist/
+src/web/app-bundle.stub.ts

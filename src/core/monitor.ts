@@ -2,9 +2,11 @@
 // Monitor — history, event log and alerts for managed processes (MetWatch and
 // PM2 alike). Runs inside the host (dashboard or daemon).
 //
-//   history  one CPU/memory point per process every sampleMs (default 60s),
-//            kept for retentionMin (default 24h); with a store it survives
-//            restarts (saved after every sample and shortly after events)
+//   history  one CPU/memory point per process every sampleMs (default 60s).
+//            The recent window (retentionMin, default 24h) stays in memory for
+//            the dashboards; with a store (SQLite, core/history-db.ts) every
+//            sample is also written to disk, so longer ranges and restarts
+//            work, and old rows are pruned daily.
 //   events   last MAX_EVENTS lifecycle events and alerts
 //   alerts   crash · restart loop (N restarts within a window) · memory limit,
 //            each with a per-process cooldown, delivered to configured
@@ -22,7 +24,7 @@ import type { ManagedProcess } from '../types/managed-process.types.ts';
 
 const MAX_EVENTS = 500;
 const WEBHOOK_TIMEOUT_MS = 5_000;
-const SAVE_AFTER_EVENT_MS = 5_000;
+const PRUNE_EVERY_MS = 6 * 60 * 60_000;
 
 import type { AlertKind, HistoryPoint, MonitorEvent } from '../types/monitor.types.ts';
 
@@ -42,9 +44,15 @@ export interface MonitorState {
   events:  MonitorEvent[];
 }
 
+/** Persistent history; see core/history-db.ts. */
 export interface MonitorStore {
-  load: () => MonitorState | null;
-  save: (state: MonitorState) => void;
+  recent: (from: number) => MonitorState;
+  addSamples: (at: number, samples: Array<{ name: string; cpu: number | null; memory: number | null }>) => void;
+  addEvent: (event: MonitorEvent) => void;
+  history: (name: string, from: number) => HistoryPoint[];
+  events: (opts: { limit: number; since?: number; process?: string }) => MonitorEvent[];
+  prune: (now?: number) => number;
+  close?: () => void;
 }
 
 export type ProcessSampler = (pids: ReadonlySet<number>) => Promise<Map<number, { cpu: number; memory: number }>>;
@@ -129,7 +137,7 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
   const sampler = opts.sampler ?? defaultSampler;
   const send = opts.send ?? postWebhook;
   let alerts = opts.alerts;
-  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let pruneTimer: ReturnType<typeof setInterval> | null = null;
 
   const events: MonitorEvent[] = [];
   const history = new Map<string, HistoryPoint[]>();
@@ -138,42 +146,32 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
   const unsubs: Array<() => void> = [];
   let poller: PollerHandle | null = null;
 
-  function save(): void {
-    if (!opts.store) return;
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    try {
-      opts.store.save({ history: Object.fromEntries(history), events: [...events] });
-    } catch (err) {
-      bus.emit('app:error', { source: 'monitor', error: err instanceof Error ? err : new Error(String(err)) });
-    }
-  }
-
-  function saveSoon(): void {
-    if (!opts.store || saveTimer) return;
-    saveTimer = setTimeout(save, SAVE_AFTER_EVENT_MS);
-  }
+  const report = (err: unknown): void => {
+    bus.emit('app:error', { source: 'monitor', error: err instanceof Error ? err : new Error(String(err)) });
+  };
 
   function restore(): void {
-    let state: MonitorState | null = null;
+    if (!opts.store) return;
     try {
-      state = opts.store?.load() ?? null;
+      const state = opts.store.recent(now() - retentionMs);
+      for (const [name, points] of Object.entries(state.history)) {
+        if (points.length > 0) history.set(name, points);
+      }
+      events.push(...state.events.slice(-MAX_EVENTS));
     } catch (err) {
-      bus.emit('app:error', { source: 'monitor', error: err instanceof Error ? err : new Error(String(err)) });
+      report(err);
     }
-    if (!state) return;
-    const from = now() - retentionMs;
-    for (const [name, points] of Object.entries(state.history)) {
-      const kept = points.filter(p => p.at >= from);
-      if (kept.length > 0) history.set(name, kept);
-    }
-    events.push(...state.events.filter(e => e.at >= from).slice(-MAX_EVENTS));
   }
 
   function record(event: MonitorEvent): void {
     events.push(event);
     if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
     bus.emit('monitor:event', event);
-    saveSoon();
+    try {
+      opts.store?.addEvent(event);
+    } catch (err) {
+      report(err);
+    }
   }
 
   function alert(kind: AlertKind, process: string, message: string): void {
@@ -206,6 +204,7 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
   async function sample(): Promise<void> {
     const managed = opts.managed.getAll();
     if (managed.length === 0) return;
+    const written: Array<{ name: string; cpu: number | null; memory: number | null }> = [];
 
     const needed = new Set(managed.filter(p => p.runtime?.memoryBytes === undefined).flatMap(pidsOf));
     const byPid = needed.size > 0 ? await sampler(needed) : new Map<number, { cpu: number; memory: number }>();
@@ -227,13 +226,18 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
       points.push({ at, cpu, memory });
       while (points.length > 0 && at - points[0]!.at > retentionMs) points.shift();
       history.set(p.name, points);
+      written.push({ name: p.name, cpu, memory });
 
       const limit = alerts.memoryMB;
       if (limit !== null && memory !== null && memory > limit * 1024 * 1024) {
         alert('memory', p.name, `${p.name} uses ${Math.round(memory / 1024 / 1024)} MB (limit ${limit} MB)`);
       }
     }
-    save();
+    try {
+      opts.store?.addSamples(at, written);
+    } catch (err) {
+      report(err);
+    }
   }
 
   return {
@@ -252,6 +256,12 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
           noteRestart(id);
         }),
       );
+      if (opts.store) {
+        const prune = (): void => { try { opts.store?.prune(now()); } catch (err) { report(err); } };
+        prune();
+        pruneTimer = setInterval(prune, PRUNE_EVERY_MS);
+        pruneTimer.unref?.();
+      }
       poller = createPoller({
         intervalMs: sampleMs,
         initialDelayMs: Math.min(sampleMs, 5_000),
@@ -262,16 +272,35 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
     },
     stop() {
       poller?.stop();
+      if (pruneTimer) clearInterval(pruneTimer);
+      pruneTimer = null;
       for (const u of unsubs.splice(0)) u();
-      if (saveTimer) save();
+      opts.store?.close?.();
     },
     events({ limit, since, process }) {
-      return events
+      const inMemory = events
         .filter(e => (since === undefined || e.at >= since) && (process === undefined || e.process === process))
         .slice(-limit);
+      // Older than the memory window: ask the database.
+      if (opts.store && since !== undefined && since < now() - retentionMs) {
+        try {
+          return opts.store.events({ limit, since, ...(process !== undefined ? { process } : {}) });
+        } catch (err) {
+          report(err);
+        }
+      }
+      return inMemory;
     },
     history(name, minutes) {
       const from = now() - minutes * 60_000;
+      // Beyond the window kept in memory, read the database.
+      if (minutes * 60_000 > retentionMs && opts.store) {
+        try {
+          return opts.store.history(name, from);
+        } catch (err) {
+          report(err);
+        }
+      }
       return (history.get(name) ?? []).filter(p => p.at >= from);
     },
     sample,

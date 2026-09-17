@@ -13,7 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import os from 'os';
-import { appendFileSync } from 'fs';
+import { appendFileSync, existsSync } from 'fs';
 import { spawn } from 'child_process';
 import { join, resolve } from 'path';
 import { bus } from './event-bus.ts';
@@ -64,9 +64,18 @@ export function parseDaemonArgs(argv: string[]): { cwd: string } & DaemonOptions
 
 const START_TIMEOUT_MS = 8_000;
 
-/** Absolute path of the CLI entry point (bin/mw.ts). */
+/** Absolute path of the CLI entry point (bin/mw.ts) when running from source. */
 export function mwScriptPath(): string {
   return resolve(import.meta.dir, '../../bin/mw.ts');
+}
+
+/**
+ * How to run MetWatch again (daemon, startup entries): the compiled binary on
+ * its own, or Bun plus bin/mw.ts when running from source.
+ */
+export function selfCommand(): { exec: string; args: string[] } {
+  const script = mwScriptPath();
+  return existsSync(script) ? { exec: process.execPath, args: [script] } : { exec: process.execPath, args: [] };
 }
 
 export function daemonLogPath(): string {
@@ -108,6 +117,7 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
     config,
     defs: opts.resurrect ? mergeDefs(config.managedProcesses, saved.defs) : config.managedProcesses,
     known: saved.defs,
+    retentionDays: config.history.retentionDays,
     mode: 'daemon',
     version: opts.version,
     onShutdown: shutdown,
@@ -155,7 +165,8 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
 
 /** Launch a detached daemon for `cwd` and wait until it answers. */
 export async function spawnDaemon(cwd: string, opts: DaemonOptions = {}): Promise<InstanceInfo> {
-  const child = spawn(process.execPath, [mwScriptPath(), ...daemonArgs(resolve(cwd), opts)], {
+  const self = selfCommand();
+  const child = spawn(self.exec, [...self.args, ...daemonArgs(resolve(cwd), opts)], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,

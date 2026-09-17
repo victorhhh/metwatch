@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { dirname, join, resolve } from 'path';
 import { HELP_STARTUP } from '../help.ts';
 import { EXIT_USAGE, fail, parseCommandArgs, printJson } from '../output.ts';
-import { mwScriptPath } from '../../core/daemon.ts';
+import { selfCommand } from '../../core/daemon.ts';
 import { savedProcessesPath } from '../../core/saved.ts';
 import { startupPlan, type StartupPlan } from '../../core/startup.ts';
 import { ensureDataDir } from '../../utils/paths.ts';
@@ -39,8 +39,8 @@ export async function runStartup(argv: string[]): Promise<void> {
     home: os.homedir(),
     ...(process.env['APPDATA'] ? { appData: process.env['APPDATA'] } : {}),
     ...(process.env['XDG_CONFIG_HOME'] ? { xdgConfig: process.env['XDG_CONFIG_HOME'] } : {}),
-    bun: process.execPath,
-    script: mwScriptPath(),
+    exec: selfCommand().exec,
+    execArgs: selfCommand().args,
     cwd: resolve(values.cwd ?? process.cwd()),
     path: process.env['PATH'] ?? '',
     web: values.web === true,

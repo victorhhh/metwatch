@@ -72,6 +72,11 @@ export interface WebConfig {
   trustProxy: boolean;
 }
 
+export interface HistoryConfig {
+  /** Days of CPU/memory history and events kept in the database. Default: 30 */
+  retentionDays: number;
+}
+
 export interface MetWatchConfig {
   /**
    * Processes to highlight in the "Watched" view (f key).
@@ -109,6 +114,7 @@ export interface MetWatchConfig {
   alerts: AlertsConfig;
   integrations: IntegrationsConfig;
   web: WebConfig;
+  history: HistoryConfig;
 }
 
 /** Resolved config — all fields guaranteed (defaults merged in) */
@@ -141,4 +147,5 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   },
   integrations: { pm2: true },
   web: { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, trustProxy: false },
+  history: { retentionDays: 30 },
 };

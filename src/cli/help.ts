@@ -151,10 +151,11 @@ Usage:
   mw history <name> [--last <duration>] [--json]
 
 CPU and memory of a managed process, sampled once per minute by the running
-instance (dashboard or daemon) and kept for 24 hours.
+instance (dashboard or daemon). The last 24h are kept in memory and everything
+else in its database (history.retentionDays, 30 by default).
 
 Options:
-  --last <duration>   Time window  (default: 1h, max: 24h)
+  --last <duration>   Time window, e.g. 30m, 6h, 7d  (default: 1h, max: 90d)
   --json              {name, minutes, points: [{at, cpu, memory}]}
 `;
 

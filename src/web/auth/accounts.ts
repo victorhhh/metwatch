@@ -5,10 +5,12 @@
 //   admin   everything: restart / stop / reload, start processes, alerts
 //   viewer  read only: metrics, processes, logs, history, events
 //
-// Stored in <data dir>/accounts.json (0600). Passwords are hashed with scrypt;
-// tokens are random and only their SHA-256 is stored, so a leaked file doesn't
-// reveal a usable token. The file is re-read when it changes, so `mw user` and
-// `mw token` take effect in a running daemon without a restart.
+// Stored in <data dir>/accounts.json (0600). Passwords are hashed with
+// argon2id (Bun's built-in); hashes written by older versions (scrypt) still
+// work and are upgraded on the next successful sign-in. Tokens are random and
+// only their SHA-256 is stored, so a leaked file doesn't reveal a usable
+// token. The file is re-read when it changes, so `mw user` and `mw token`
+// take effect in a running daemon without a restart.
 // ---------------------------------------------------------------------------
 
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
@@ -21,7 +23,7 @@ export type Role = 'admin' | 'viewer';
 export interface User {
   name: string;
   role: Role;
-  /** scrypt$N$r$p$salt$hash (base64url) */
+  /** argon2id (PHC string); older entries may be scrypt$N$r$p$salt$hash */
   password: string;
   createdAt: number;
 }
@@ -52,6 +54,7 @@ export interface Principal {
 }
 
 const TOKEN_PREFIX = 'mwt_';
+/** Only used to read hashes written before argon2id. */
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
 export const USERNAME = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 export const MIN_PASSWORD = 10;
@@ -61,18 +64,31 @@ export function accountsPath(): string {
 }
 
 export function hashPassword(password: string): string {
-  const salt = randomBytes(16);
-  const hash = scryptSync(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
-  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+  return Bun.password.hashSync(password, { algorithm: 'argon2id' });
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+/** True when a hash should be replaced by a current one after a successful sign-in. */
+export function isLegacyHash(stored: string): boolean {
+  return stored.startsWith('scrypt$');
+}
+
+function verifyScrypt(password: string, stored: string): boolean {
   const parts = stored.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
   const [, n, r, p, salt, hash] = parts;
   const expected = Buffer.from(hash!, 'base64url');
   const actual = scryptSync(password, Buffer.from(salt!, 'base64url'), expected.length, { N: Number(n), r: Number(r), p: Number(p) });
   return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  if (isLegacyHash(stored)) return verifyScrypt(password, stored);
+  try {
+    return Bun.password.verifySync(password, stored);
+  } catch {
+    // Unknown or corrupt hash format.
+    return false;
+  }
 }
 
 // Compared against when a user doesn't exist, so response time doesn't reveal valid names.
@@ -186,9 +202,17 @@ export function createAccountStore(path: string = accountsPath()): AccountStore 
     },
 
     login(name, password) {
-      const user = findUser(read(), name);
+      const data = read();
+      const user = findUser(data, name);
       const ok = verifyPassword(password, user?.password ?? DUMMY_HASH);
-      return ok && user ? { user: user.name, role: user.role, via: 'session' } : null;
+      if (!ok || !user) return null;
+      // Upgrade hashes written by older versions, now that the password is known good.
+      if (isLegacyHash(user.password)) {
+        try {
+          write({ ...data, users: data.users.map(u => (u.name === user.name ? { ...u, password: hashPassword(password) } : u)) });
+        } catch { /* read-only file: signing in still works */ }
+      }
+      return { user: user.name, role: user.role, via: 'session' };
     },
 
     createToken(userName, label, role) {

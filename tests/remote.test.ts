@@ -2,10 +2,10 @@
 // HTTPS server exercised end to end with a pinned certificate.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { X509Certificate, createPrivateKey } from 'crypto';
+import { X509Certificate, createPrivateKey, scryptSync } from 'crypto';
 import { generateSelfSignedCert, certFingerprint } from '../src/web/auth/certs.ts';
 import { createAccountStore, hashPassword, verifyPassword } from '../src/web/auth/accounts.ts';
 import { createLoginThrottle, createSessionStore } from '../src/web/auth/sessions.ts';
@@ -33,13 +33,27 @@ describe('self-signed certificate', () => {
 });
 
 describe('accounts', () => {
-  test('passwords are hashed and verified', () => {
+  test('passwords are hashed with argon2id and verified', () => {
     const h = hashPassword('correct horse battery');
-    expect(h).toStartWith('scrypt$');
+    expect(h).toStartWith('$argon2id$');
     expect(h).not.toContain('correct');
     expect(verifyPassword('correct horse battery', h)).toBe(true);
     expect(verifyPassword('wrong', h)).toBe(false);
     expect(verifyPassword('x', 'garbage')).toBe(false);
+  });
+
+  test('hashes from older versions keep working and are upgraded on sign-in', () => {
+    const path = join(tmp(), 'accounts.json');
+    // scrypt hash of "old-password-1", as written before argon2id.
+    const salt = Buffer.from('0123456789abcdef');
+    const legacy = `scrypt$16384$8$1$${salt.toString('base64url')}$${scryptSync('old-password-1', salt, 32, { N: 16384, r: 8, p: 1 }).toString('base64url')}`;
+    writeFileSync(path, JSON.stringify({ version: 1, users: [{ name: 'ana', role: 'admin', password: legacy, createdAt: 1 }], tokens: [] }));
+    const store = createAccountStore(path);
+    expect(verifyPassword('old-password-1', legacy)).toBe(true);
+    expect(store.login('ana', 'nope')).toBeNull();
+    expect(store.login('ana', 'old-password-1')).toMatchObject({ user: 'ana', role: 'admin' });
+    expect(JSON.parse(readFileSync(path, 'utf-8')).users[0].password).toStartWith('$argon2id$');
+    expect(store.login('ana', 'old-password-1')).toMatchObject({ user: 'ana' });
   });
 
   test('users, roles and tokens', () => {
@@ -323,5 +337,41 @@ describe('linux data', () => {
     expect(isRelevantMount({ type: '9p', mount: '/usr/lib/wsl/drivers', size: 100 })).toBe(false);
     expect(isRelevantMount({ type: 'tmpfs', mount: '/run/user/1000', size: 100 })).toBe(false);
     expect(isRelevantMount({ type: 'ext4', mount: '/boot', size: 0 })).toBe(false);
+  });
+});
+
+describe('prometheus metrics', () => {
+  test('exposition has help/type lines, labels and no broken values', async () => {
+    const { renderMetrics, METRICS_CONTENT_TYPE } = await import('../src/web/metrics.ts');
+    const text = renderMetrics({
+      version: '1.2.3',
+      hostname: 'srv"1',
+      now: 1_000_000,
+      system: {
+        cpu: { usage: 12.5, coreCount: 8 } as never,
+        memory: { used: 1024, total: 4096 } as never,
+        disk: { mounts: [{ mount: '/', used: 10, total: 100, percent: 10 }] } as never,
+        network: { totalRxBytesPerSec: 500, totalTxBytesPerSec: 250 } as never,
+      },
+      processes: [
+        { name: 'api', source: 'metwatch', status: 'running', restarts: 2, startedAt: 940_000, usage: { cpu: 1.5, memory: 2048 }, instances: 1, runtime: { heapUsedBytes: 512, eventLoopLagMs: 20 } } as never,
+        { name: 'pm2:web', source: 'pm2', status: 'stopped', restarts: 0, startedAt: null, usage: null, instances: 4 } as never,
+      ],
+      summary: { alertsLastHour: 3 },
+    });
+    expect(METRICS_CONTENT_TYPE).toContain('version=0.0.4');
+    expect(text).toContain('# TYPE metwatch_process_restarts_total counter');
+    expect(text).toContain('metwatch_build_info{version="1.2.3",host="srv\\"1"} 1');
+    expect(text).toContain('metwatch_cpu_usage_percent 12.5');
+    expect(text).toContain('metwatch_disk_used_bytes{mount="/"} 10');
+    expect(text).toContain('metwatch_process_up{process="api",source="metwatch"} 1');
+    expect(text).toContain('metwatch_process_up{process="pm2:web",source="pm2"} 0');
+    expect(text).toContain('metwatch_process_uptime_seconds{process="api",source="metwatch"} 60');
+    expect(text).toContain('metwatch_process_event_loop_lag_seconds{process="api",source="metwatch"} 0.02');
+    expect(text).toContain('metwatch_alerts_last_hour 3');
+    // A stopped process has no usage: those series are skipped, never NaN.
+    expect(text).not.toContain('NaN');
+    expect(text).not.toContain('metwatch_process_cpu_percent{process="pm2:web"');
+    for (const l of text.trim().split('\n')) expect(l.startsWith('#') || /^[a-z_]+(\{.*\})? -?[\d.e+]+$/.test(l)).toBe(true);
   });
 });
