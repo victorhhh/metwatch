@@ -2,10 +2,31 @@
 // REST helpers (same-origin, session cookie).
 // ---------------------------------------------------------------------------
 
-import type { ActionResult, HistoryPoint, LogLine, MonitorEvent, ProcessAction } from '../../protocol.ts';
+import type {
+  ActionResult, AlertTestResult, AlertsConfig, ConfiguredProcess, HistoryPoint, LogLine, MonitorEvent, ProcessAction,
+} from '../../protocol.ts';
+
+const READ_TIMEOUT_MS = 10_000;
+const WRITE_TIMEOUT_MS = 20_000;
+
+/** fetch with a deadline, so a stalled connection never leaves the UI waiting forever. */
+async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    return await fetch(path, { ...init, credentials: 'same-origin', signal: ctl.signal });
+  } catch (err) {
+    if (ctl.signal.aborted) throw new Error('MetWatch did not answer in time. Check your connection and try again.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(path, { credentials: 'same-origin', headers: { accept: 'application/json' } });
+  const attempt = () => fetchWithTimeout(path, { headers: { accept: 'application/json' } }, READ_TIMEOUT_MS);
+  // Reads are safe to repeat once.
+  const res = await attempt().catch(attempt);
   const body = await res.json() as T & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `Request failed (${res.status})`);
   return body;
@@ -28,11 +49,61 @@ export async function fetchLogs(name: string, lines = 500): Promise<LogLine[]> {
 }
 
 export async function runAction(name: string, action: ProcessAction): Promise<ActionResult> {
-  const res = await fetch(`/api/processes/${encodeURIComponent(name)}/${action}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { accept: 'application/json' },
-  });
-  const body = await res.json() as ActionResult & { error?: string };
-  return res.ok ? body : { ok: false, message: body.message ?? body.error ?? `Request failed (${res.status})` };
+  try {
+    const res = await fetchWithTimeout(`/api/processes/${encodeURIComponent(name)}/${action}`, {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+    }, WRITE_TIMEOUT_MS);
+    const body = await res.json() as ActionResult & { error?: string };
+    return res.ok ? body : { ok: false, message: body.message ?? body.error ?? `Request failed (${res.status})` };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function sendJson<T>(method: 'POST' | 'PUT', path: string, body?: unknown): Promise<T> {
+  const res = await fetchWithTimeout(path, {
+    method,
+    headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }, WRITE_TIMEOUT_MS);
+  const data = await res.json() as T & { error?: string; message?: string };
+  if (!res.ok) throw new Error(data.error ?? data.message ?? `Request failed (${res.status})`);
+  return data;
+}
+
+const asResult = async (run: () => Promise<ActionResult>): Promise<ActionResult> => {
+  try {
+    return await run();
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+};
+
+export async function fetchConfigured(): Promise<ConfiguredProcess[]> {
+  return (await getJson<{ processes: ConfiguredProcess[] }>('/api/configured')).processes;
+}
+
+export const startConfigured = (name: string): Promise<ActionResult> =>
+  asResult(() => sendJson<ActionResult>('POST', `/api/configured/${encodeURIComponent(name)}/start`));
+
+export const startProcess = (def: NewProcess): Promise<ActionResult> =>
+  asResult(() => sendJson<ActionResult>('POST', '/api/processes', def));
+
+export const fetchAlerts = (): Promise<{ alerts: AlertsConfig; configFile: string }> => getJson('/api/alerts');
+
+export const saveAlerts = (alerts: AlertsConfig): Promise<ActionResult> =>
+  asResult(() => sendJson<ActionResult>('PUT', '/api/alerts', alerts));
+
+export async function testAlerts(): Promise<AlertTestResult[]> {
+  return (await sendJson<{ results: AlertTestResult[] }>('POST', '/api/alerts/test')).results;
+}
+
+export interface NewProcess {
+  name: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  autoRestart: boolean;
 }

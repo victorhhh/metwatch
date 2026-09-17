@@ -7,7 +7,8 @@ import { useLive } from './lib/store.ts';
 import { duration } from './lib/format.ts';
 import { href, useRoute, type Route } from './lib/router.ts';
 import { ToastProvider } from './components/ui.tsx';
-import { IconBell, IconBoxes, IconGrid, IconMoon, IconPulse, IconServer, IconSun, IconTerminal } from './components/icons.tsx';
+import { IconBell, IconBoxes, IconGrid, IconMoon, IconPulse, IconServer, IconSliders, IconSun, IconTerminal } from './components/icons.tsx';
+import { AlertsPage } from './pages/Alerts.tsx';
 import { Overview } from './pages/Overview.tsx';
 import { Processes } from './pages/Processes.tsx';
 import { ProcessDetail } from './pages/ProcessDetail.tsx';
@@ -44,10 +45,11 @@ const NAV: Array<{ route: Route; label: string; icon: React.ReactElement; match:
   { route: { page: 'logs' }, label: 'Logs', icon: <IconTerminal />, match: ['logs'] },
   { route: { page: 'events' }, label: 'Events', icon: <IconBell />, match: ['events'] },
   { route: { page: 'system' }, label: 'System', icon: <IconServer />, match: ['system'] },
+  { route: { page: 'alerts' }, label: 'Alerts', icon: <IconSliders />, match: ['alerts'] },
 ];
 
 const TITLES: Record<Route['page'], string> = {
-  overview: 'Overview', processes: 'Processes', process: 'Process', logs: 'Logs', events: 'Events', system: 'System',
+  overview: 'Overview', processes: 'Processes', process: 'Process', logs: 'Logs', events: 'Events', system: 'System', alerts: 'Alert settings',
 };
 
 function Locked(): React.ReactElement {
@@ -87,6 +89,7 @@ export function App(): React.ReactElement {
     case 'logs': page = <LogsPage />; break;
     case 'events': page = <EventsPage />; break;
     case 'system': page = <SystemPage />; break;
+    case 'alerts': page = <AlertsPage />; break;
     default: page = <Overview />;
   }
 

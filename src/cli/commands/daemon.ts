@@ -7,11 +7,27 @@ import { HELP_DAEMON } from '../help.ts';
 import { EXIT_USAGE, fail, formatSeconds, parseCommandArgs, printJson } from '../output.ts';
 import { getInstanceInfo, requestOne } from '../../core/ipc-client.ts';
 import { daemonLogPath, spawnDaemon } from '../../core/daemon.ts';
+import type { InstanceInfo } from '../../core/ipc.ts';
+
+/** The web server starts right after the daemon answers; give it a moment to report its port. */
+async function waitForWeb(info: InstanceInfo, expected: boolean): Promise<InstanceInfo> {
+  if (!expected) return info;
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const current = await getInstanceInfo();
+    if (current?.webPort) return current;
+    await new Promise(r => setTimeout(r, 150));
+  }
+  return info;
+}
 
 export async function runDaemonCommand(argv: string[]): Promise<void> {
   const { values, positionals } = parseCommandArgs(argv, {
-    cwd:  { type: 'string' },
-    json: { type: 'boolean' },
+    cwd:       { type: 'string' },
+    json:      { type: 'boolean' },
+    web:       { type: 'boolean' },
+    port:      { type: 'string' },
+    resurrect: { type: 'boolean' },
   }, HELP_DAEMON);
   if (values.help) return void console.log(HELP_DAEMON);
 
@@ -28,10 +44,20 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
         if (running.mode === 'daemon' && json) return printJson({ running: true, started: false, instance: running });
         fail(msg, { json });
       }
+      const port = values.port === undefined ? undefined : Number(values.port);
+      if (port !== undefined && !(Number.isInteger(port) && port >= 0 && port <= 65535)) {
+        fail('--port must be between 0 and 65535', { json, code: EXIT_USAGE });
+      }
       try {
-        const info = await spawnDaemon(resolve(values.cwd ?? process.cwd()));
-        if (json) return printJson({ running: true, started: true, instance: info, log: daemonLogPath() });
+        const info = await spawnDaemon(resolve(values.cwd ?? process.cwd()), {
+          ...(values.web ? { web: true } : {}),
+          ...(port !== undefined ? { webPort: port } : {}),
+          ...(values.resurrect ? { resurrect: true } : {}),
+        });
+        const withWeb = await waitForWeb(info, values.web === true);
+        if (json) return printJson({ running: true, started: true, instance: withWeb, log: daemonLogPath() });
         console.log(`[MetWatch] Daemon started (pid ${info.pid}) in ${info.cwd}`);
+        if (withWeb.webPort) console.log(`[MetWatch] Web dashboard on 127.0.0.1:${withWeb.webPort} — open it with \`mw web\``);
         console.log(`[MetWatch] Log: ${daemonLogPath()}`);
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err), { json });
@@ -64,6 +90,7 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
         return;
       }
       console.log(`[MetWatch] ${running.mode} running · pid ${running.pid} · v${running.version} · up ${formatSeconds((Date.now() - running.startedAt) / 1000)} · cwd ${running.cwd}`);
+      if (running.webPort) console.log(`[MetWatch] Web dashboard on 127.0.0.1:${running.webPort} — open it with \`mw web\``);
       return;
     }
 

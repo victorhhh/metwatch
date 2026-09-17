@@ -72,7 +72,8 @@ export interface EventMap {
 }
 
 /** All panel names that can be toggled on/off */
-export type PanelName = 'cpu' | 'memory' | 'disk' | 'network' | 'runtime' | 'processes' | 'logs';
+export type { PanelName } from '../types/config.types.ts';
+import type { PanelName } from '../types/config.types.ts';
 
 export type EventName = keyof EventMap;
 

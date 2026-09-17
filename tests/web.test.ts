@@ -6,18 +6,23 @@ const PORT = 9615;
 const req = (headers: Record<string, string>): Request => new Request(`http://127.0.0.1:${PORT}/api/state`, { headers });
 
 describe('web dashboard security', () => {
-  test('accepts only the loopback host on the server port', () => {
-    expect(allowedHost(req({ host: `127.0.0.1:${PORT}` }), PORT)).toBe(true);
-    expect(allowedHost(req({ host: `localhost:${PORT}` }), PORT)).toBe(true);
-    expect(allowedHost(req({ host: `evil.example:${PORT}` }), PORT)).toBe(false);
-    expect(allowedHost(req({ host: '127.0.0.1:1234' }), PORT)).toBe(false);
+  test('accepts loopback hosts on any port (SSH tunnels) and nothing else', () => {
+    expect(allowedHost(req({ host: `127.0.0.1:${PORT}` }))).toBe(true);
+    expect(allowedHost(req({ host: 'localhost:8080' }))).toBe(true);
+    expect(allowedHost(req({ host: '[::1]:9615' }))).toBe(true);
+    expect(allowedHost(req({ host: 'LOCALHOST:9615' }))).toBe(true);
+    expect(allowedHost(req({ host: `evil.example:${PORT}` }))).toBe(false);
+    expect(allowedHost(req({ host: 'localhost.evil.example:9615' }))).toBe(false);
+    expect(allowedHost(req({ host: '127.0.0.1.nip.io:9615' }))).toBe(false);
+    expect(allowedHost(req({ host: '' }))).toBe(false);
   });
 
-  test('rejects cross-site origins but allows same-origin and none', () => {
-    expect(allowedOrigin(req({}), PORT)).toBe(true);
-    expect(allowedOrigin(req({ origin: `http://127.0.0.1:${PORT}` }), PORT)).toBe(true);
-    expect(allowedOrigin(req({ origin: 'https://evil.example' }), PORT)).toBe(false);
-    expect(allowedOrigin(req({ origin: 'null' }), PORT)).toBe(false);
+  test('origin must match the host the browser used', () => {
+    expect(allowedOrigin(req({ host: 'localhost:8080' }))).toBe(true);
+    expect(allowedOrigin(req({ host: 'localhost:8080', origin: 'http://localhost:8080' }))).toBe(true);
+    expect(allowedOrigin(req({ host: 'localhost:8080', origin: 'http://localhost:9615' }))).toBe(false);
+    expect(allowedOrigin(req({ host: `127.0.0.1:${PORT}`, origin: 'https://evil.example' }))).toBe(false);
+    expect(allowedOrigin(req({ host: `127.0.0.1:${PORT}`, origin: 'null' }))).toBe(false);
   });
 
   test('session cookie must match the token exactly', () => {
@@ -37,7 +42,8 @@ describe('web dashboard security', () => {
   });
 
   test('headers forbid framing and foreign scripts', () => {
-    const h = securityHeaders(PORT);
+    const h = securityHeaders(req({ host: 'localhost:8080' }));
+    expect(h['content-security-policy']).toContain('ws://localhost:8080');
     expect(h['x-frame-options']).toBe('DENY');
     expect(h['content-security-policy']).toContain("script-src 'self'");
     expect(h['content-security-policy']).toContain("frame-ancestors 'none'");

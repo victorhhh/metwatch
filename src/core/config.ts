@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import { readFileSync, existsSync } from 'fs';
+import { writeFileAtomic } from '../utils/paths.ts';
 import { resolve } from 'path';
 import {
   DEFAULT_CONFIG,
@@ -14,6 +15,7 @@ import {
   type AlertsConfig,
   type AlertWebhook,
   type IntegrationsConfig,
+  type WebConfig,
   type ResolvedConfig,
   type WatchedProcess,
   type PanelVisibility,
@@ -117,6 +119,9 @@ function parsePanels(v: unknown, warnings: string[]): PanelVisibility | null {
   return out;
 }
 
+/** Numeric chat id (negative for groups/channels) or a public @channelname. */
+const TELEGRAM_CHAT_ID = /^(-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/;
+
 function parseAlerts(v: unknown, warnings: string[]): AlertsConfig {
   const out: AlertsConfig = {
     ...DEFAULT_CONFIG.alerts,
@@ -144,7 +149,17 @@ function parseAlerts(v: unknown, warnings: string[]): AlertsConfig {
         }
         if (url.protocol !== 'https:' && url.protocol !== 'http:') { warnings.push(`${where}.url must be http(s)`); return; }
         const format = w['format'] ?? 'json';
-        if (format !== 'json' && format !== 'slack' && format !== 'discord') { warnings.push(`${where}.format must be json, slack or discord`); return; }
+        if (format !== 'json' && format !== 'slack' && format !== 'discord' && format !== 'telegram') {
+          warnings.push(`${where}.format must be json, slack, discord or telegram`); return;
+        }
+        if (format === 'telegram') {
+          const chatId = typeof w['chatId'] === 'number' ? String(w['chatId']) : w['chatId'];
+          if (typeof chatId !== 'string' || !TELEGRAM_CHAT_ID.test(chatId)) {
+            warnings.push(`${where}.chatId must be a Telegram chat id (e.g. 123456789, -1001234567890 or @mychannel)`); return;
+          }
+          out.webhooks.push({ url: url.toString(), format, chatId } satisfies AlertWebhook);
+          return;
+        }
         out.webhooks.push({ url: url.toString(), format } satisfies AlertWebhook);
       });
     }
@@ -171,6 +186,39 @@ function parseAlerts(v: unknown, warnings: string[]): AlertsConfig {
   return out;
 }
 
+/**
+ * Validate alert rules from a client (web dashboard). Unlike the config
+ * loader, any problem rejects the whole update.
+ */
+export function parseAlertsStrict(v: unknown): { alerts: AlertsConfig } | { error: string } {
+  const warnings: string[] = [];
+  const alerts = parseAlerts(v, warnings);
+  return warnings.length > 0 ? { error: warnings.join('; ') } : { alerts };
+}
+
+/**
+ * Save alert rules into metwatch.config.json in `dir`, keeping every other
+ * key. Creates the file if needed; refuses to overwrite a file that isn't
+ * valid JSON.
+ */
+export function saveAlertsToConfig(dir: string, alerts: AlertsConfig): string {
+  const path = resolve(dir, CONFIG_FILENAME);
+  let raw: Record<string, unknown> = {};
+  if (existsSync(path)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(path, 'utf-8'));
+    } catch {
+      throw new Error(`${path} is not valid JSON; fix it before saving alerts.`);
+    }
+    if (!isRecord(parsed)) throw new Error(`${path} must contain a JSON object.`);
+    raw = parsed;
+  }
+  raw['alerts'] = alerts;
+  writeFileAtomic(path, `${JSON.stringify(raw, null, 2)}\n`, 0o644);
+  return path;
+}
+
 function parseIntegrations(v: unknown, warnings: string[]): IntegrationsConfig {
   const out: IntegrationsConfig = { ...DEFAULT_CONFIG.integrations };
   if (!isRecord(v)) {
@@ -184,12 +232,35 @@ function parseIntegrations(v: unknown, warnings: string[]): IntegrationsConfig {
   return out;
 }
 
+function parseWeb(v: unknown, warnings: string[]): WebConfig {
+  const out: WebConfig = { ...DEFAULT_CONFIG.web };
+  if (!isRecord(v)) {
+    warnings.push('web must be an object');
+    return out;
+  }
+  const { enabled, port, allowExec } = v;
+  if (enabled !== undefined) {
+    if (typeof enabled === 'boolean') out.enabled = enabled;
+    else warnings.push('web.enabled must be a boolean');
+  }
+  if (port !== undefined) {
+    if (typeof port === 'number' && Number.isInteger(port) && port >= 0 && port <= 65535) out.port = port;
+    else warnings.push('web.port must be an integer between 0 and 65535');
+  }
+  if (allowExec !== undefined) {
+    if (typeof allowExec === 'boolean') out.allowExec = allowExec;
+    else warnings.push('web.allowExec must be a boolean');
+  }
+  return out;
+}
+
 function defaultConfig(): ResolvedConfig {
   return {
     ...DEFAULT_CONFIG,
     panels: { ...DEFAULT_CONFIG.panels },
     alerts: parseAlerts({}, []),
     integrations: { ...DEFAULT_CONFIG.integrations },
+    web: { ...DEFAULT_CONFIG.web },
   };
 }
 
@@ -233,6 +304,9 @@ export function resolveConfig(raw: unknown): ConfigResult {
   }
   if (raw['integrations'] !== undefined) {
     config.integrations = parseIntegrations(raw['integrations'], warnings);
+  }
+  if (raw['web'] !== undefined) {
+    config.web = parseWeb(raw['web'], warnings);
   }
 
   return { config, warnings };

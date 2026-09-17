@@ -16,7 +16,7 @@
 // Events emitted on bus:
 //   managed:started           — process came up
 //   managed:stopped           — process was intentionally stopped
-//   managed:crashed           — process exited unexpectedly
+//   managed:crashed           — process exited with an error (non-zero code or signal)
 //   managed:restarted         — process was restarted (crash or manual)
 //   log:line                  — stdout / stderr line from the child
 //   log:stream:started        — child stdin/stdout attached
@@ -24,7 +24,6 @@
 // ---------------------------------------------------------------------------
 
 import { spawn } from 'child_process';
-import { basename, extname } from 'path';
 import type { ChildProcess } from 'child_process';
 import { bus } from './event-bus.ts';
 import { createLineSplitter } from '../utils/line-splitter.ts';
@@ -55,7 +54,9 @@ export function computeBackoffDelay(attempt: number): number {
  * when the def opts in, so the Runtime panel can attach. Exported for tests.
  */
 export function buildSpawnArgs(def: Pick<ManagedProcessDef, 'command' | 'args' | 'inspect'>): string[] {
-  const runtime = basename(def.command, extname(def.command)).toLowerCase();
+  // Split on both separators so detection doesn't depend on the OS running MetWatch.
+  const file = def.command.split(/[\\/]/).pop() ?? def.command;
+  const runtime = file.replace(/\.[^.]*$/, '').toLowerCase();
   if (!def.inspect || !INSPECTABLE_RUNTIMES.has(runtime)) return [...def.args];
   if (def.args.some(a => a.startsWith('--inspect'))) return [...def.args];
   return ['--inspect=0', ...def.args];
@@ -188,6 +189,19 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
         state.status = 'stopped';
         state.pid    = null;
         bus.emit('managed:stopped', { id: state.name });
+        return;
+      }
+
+      // Finished on its own (exit code 0): not a crash, so no crash event or
+      // alert. Auto-restart still applies, as in PM2.
+      if (exitCode === 0) {
+        state.status = 'stopped';
+        state.pid    = null;
+        bus.emit('managed:stopped', { id: state.name });
+        if (state.autoRestart) {
+          state.restarts++;
+          scheduleRestart(entry, uptimeMs);
+        }
         return;
       }
 

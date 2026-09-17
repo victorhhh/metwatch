@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Minimal hash router: #/, #/processes, #/processes/<name>, #/logs, #/events, #/system
+// Minimal hash router: #/, #/processes, #/processes/<name>, #/logs, #/events, #/system, #/alerts
 // ---------------------------------------------------------------------------
 
 import { useSyncExternalStore } from 'react';
@@ -10,7 +10,8 @@ export type Route =
   | { page: 'process'; name: string }
   | { page: 'logs' }
   | { page: 'events' }
-  | { page: 'system' };
+  | { page: 'system' }
+  | { page: 'alerts' };
 
 export function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -20,6 +21,7 @@ export function parseRoute(hash: string): Route {
     case 'logs': return { page: 'logs' };
     case 'events': return { page: 'events' };
     case 'system': return { page: 'system' };
+    case 'alerts': return { page: 'alerts' };
     default: return { page: 'overview' };
   }
 }

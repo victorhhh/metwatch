@@ -2,7 +2,8 @@
 
 [![npm version](https://img.shields.io/npm/v/metwatch?color=green&label=npm)](https://www.npmjs.com/package/metwatch)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Bun >=1.0.0](https://img.shields.io/badge/bun-%3E%3D1.0.0-f9f1e1?logo=bun)](https://bun.sh)
+[![CI](https://github.com/victorhhh/metwatch/actions/workflows/ci.yml/badge.svg)](https://github.com/victorhhh/metwatch/actions/workflows/ci.yml)
+[![Bun >=1.3](https://img.shields.io/badge/bun-%3E%3D1.3-f9f1e1?logo=bun)](https://bun.sh)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#requirements)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/victorhhh/metwatch/pulls)
 
@@ -31,18 +32,21 @@ mw          # terminal dashboard
 - **Processes** — MetWatch and PM2 apps together (cluster apps as `×N`), search and filters, **restart / reload / stop** with confirmation
 - **Process detail** — CPU and memory charts (live, 1h, 6h, 24h), heap and event-loop lag, restarts, uptime, live logs and events
 - **Logs** — every process in one live stream, with search, per-process and stdout/stderr filters, pause and resume
-- **Events & alerts** — starts, crashes, restarts, crash loops and memory alerts (also sent to Slack, Discord or any webhook)
+- **Events & alerts** — starts, crashes, restarts, crash loops and memory alerts; **edit alert rules and Slack / Discord / Telegram / webhook targets right in the dashboard**, with a test button
+- **Start processes** — launch the apps from your config or saved with `mw save`; new commands too with `--allow-exec`
 - **System** — per-core load, disks, network interfaces, top processes
+- **Always on** — `mw daemon start --web` keeps the dashboard up with the daemon; history and events survive restarts
 - **Light and dark** — follows your system theme; works on mobile screens too
-- **Private by default** — listens on `127.0.0.1` only, with a one-time link per run
+- **Private by default** — listens on `127.0.0.1` only, with a private link; reach it on a server through an SSH tunnel
 
 | | PM2 on its own | PM2 + MetWatch |
 |---|---|---|
 | Web dashboard | PM2 Plus: hosted service, account and `pm2 link` | `mw web`: local, free, no account |
 | Terminal dashboard | `pm2 monit` | Full system + processes dashboard with charts and a details view |
 | CPU / memory history | PM2 Plus | 24h per process, in both dashboards and `mw history` |
-| Crash & memory alerts | PM2 Plus | Slack, Discord or JSON webhooks from your machine |
+| Crash & memory alerts | PM2 Plus | Slack, Discord, Telegram or JSON webhooks from your machine |
 | Logs | `pm2 logs` | Time and regex filters, web log viewer with search |
+| Start on boot | `pm2 startup` + `pm2 save` | `mw startup` + `mw save` for MetWatch processes, no admin rights |
 | Wait until ready | — | `mw wait pm2:web --port 3000` |
 | AI agents | — | `--json` everywhere + MCP server |
 
@@ -72,7 +76,8 @@ Press `Enter` on any process for its details: CPU and memory charts, heap and ev
 - **Managed panel** — CPU, memory, uptime and restarts per process; heap and event-loop lag for Node/Bun with `--inspect`
 - **Logs** — buffered stdout/stderr, live in the dashboards or from the CLI with time and regex filters
 - **Works with PM2** — apps of a running PM2 daemon show up automatically as `pm2:<app>`: both dashboards, logs with filters, `wait`, zero-downtime `reload`, alerts and MCP tools, without replacing PM2
-- **Alerts & history** — webhooks (Slack, Discord, JSON) on crashes, crash loops and memory limits; per-process CPU/memory history for 24h
+- **Alerts & history** — Slack, Discord, Telegram or JSON webhooks on crashes, crash loops and memory limits, editable from the web dashboard; per-process CPU/memory history for 24h that survives restarts
+- **Runs on its own** — `mw save` + `mw startup` bring your processes back when you sign in or the server boots (Windows, Linux systemd, macOS launchd)
 - **Agent friendly** — `--json` output, stable exit codes, `mw wait` for readiness, and a built-in **MCP server** for AI agents and editors
 - **Lightweight** — non-overlapping polling, one persistent PowerShell session on Windows instead of a process per poll; the web dashboard only collects data while a browser is open
 
@@ -82,7 +87,7 @@ Press `Enter` on any process for its details: CPU and memory charts, heap and ev
 
 | Requirement | Version |
 |---|---|
-| [Bun](https://bun.sh) | ≥ 1.0.0 |
+| [Bun](https://bun.sh) | ≥ 1.3 |
 | Terminal | Interactive terminal for the dashboard (CLI commands and MCP work anywhere) |
 | OS | macOS, Linux, Windows |
 
@@ -149,6 +154,18 @@ mw logs api --since 5m --grep error
 mw snapshot
 ```
 
+### Keep it running on a server
+
+```bash
+mw start server.ts --name api --detach      # your apps, in the background daemon
+mw save                                     # remember them
+mw startup --web                            # start the daemon (and web dashboard) at boot/sign-in
+mw web                                      # get the dashboard link any time
+
+# From your computer, open the dashboard of a remote server privately:
+ssh -N -L 9615:127.0.0.1:9615 you@server    # then open the link printed by `mw web` on the server
+```
+
 ---
 
 ## Usage
@@ -165,13 +182,28 @@ Open the dashboard. If a daemon is running, the dashboard **attaches** to it: yo
 
 Opens the web dashboard in your browser: overview with live CPU, memory, disk and network; processes (MetWatch and PM2) with search, filters, restart / reload / stop; a detail page per process with CPU and memory charts (live, or 1h / 6h / 24h from the history), logs and events; a log viewer with search; the event log; and a system page with cores, disks, interfaces and top processes. It follows your system's light/dark theme, with a toggle.
 
-It starts the daemon if needed (the dashboard reads everything from it), listens on `127.0.0.1:9615` (`--port <n>`; if that port is taken it picks a free one) and opens the browser (`--no-open` just prints the link). `Ctrl+C` stops the web server; the daemon and its processes keep running.
+It also lets you **start processes** (the ones in `metwatch.config.json` or saved with `mw save`) and **edit alert settings**: rules, Slack / Discord / Telegram / JSON targets and a *Send test alert* button. Changes apply immediately and are saved to the instance's `metwatch.config.json`.
 
-It is **local only**: it binds to `127.0.0.1`, and each run prints a private link with a one-time token that is swapped for a session cookie. Requests from other sites or host names are rejected. Don't share the link while `mw web` runs.
+It starts the daemon if needed (the dashboard reads everything from it), listens on `127.0.0.1:9615` (`--port <n>`; if that port is taken it picks a free one) and opens the browser (`--no-open` just prints the link). `Ctrl+C` stops the web server; the daemon and its processes keep running. If the daemon already serves the dashboard (`mw daemon start --web`), `mw web` just prints and opens that link.
+
+| Flag | Description | Default |
+|---|---|---|
+| `--port <n>` | Port on 127.0.0.1 | `9615` |
+| `--no-open` | Print the link without opening a browser | off |
+| `--allow-exec` | Allow starting **new** commands from the dashboard (configured and saved processes can always be started) | off |
+
+It is **private by default**: it binds to `127.0.0.1`, and the printed link carries a session token that is swapped for an HttpOnly cookie. Requests from other sites or host names are rejected. Don't share the link.
+
+**On a remote server**, keep it that way and use an SSH tunnel (any local port works):
 
 ```bash
-mw web                 # open the dashboard
-mw web --no-open       # print the link only
+# on the server
+mw daemon start --web        # or: mw web --no-open
+mw web --no-open             # prints the link
+
+# on your computer
+ssh -N -L 9615:127.0.0.1:9615 you@server
+# open the printed link in your browser (use your local port if you picked another)
 ```
 
 ### `mw start <file>`
@@ -199,11 +231,38 @@ mw start main.ts --runtime tsx --inspect
 
 The daemon keeps managed processes running without a dashboard. It loads `metwatch.config.json` from `--cwd` (default: current directory), starts its `managedProcesses`, and polls nothing on its own. Errors are written to `metwatch-<user>-daemon.log` in the temp directory.
 
+| Flag | Description |
+|---|---|
+| `--web` | Also serve the web dashboard while the daemon runs (config: `"web": { "enabled": true }`) — get the link with `mw web` |
+| `--port <n>` | Web dashboard port (default `9615`) |
+| `--resurrect` | Also start the processes saved with `mw save` |
+
 ```bash
 mw daemon start
 mw daemon status --json
 mw daemon stop          # stops the daemon and its processes
 ```
+
+### `mw save` / `mw startup`
+
+`mw save` remembers the MetWatch processes running now (command, arguments, directory and environment) in MetWatch's private data directory. `mw daemon start --resurrect` starts them again.
+
+`mw startup` makes that automatic, without administrator rights:
+
+| OS | What it installs | When it starts |
+|---|---|---|
+| Windows | `MetWatch.cmd` in your Startup folder | when you sign in |
+| Linux | systemd user service `metwatch.service` (enabled and started) | with your session; run `loginctl enable-linger $USER` once to start at boot without signing in |
+| macOS | LaunchAgent `dev.metwatch.daemon.plist` | when you sign in |
+
+```bash
+mw save
+mw startup --web --cwd /srv/shop    # the daemon loads /srv/shop/metwatch.config.json
+mw startup status
+mw startup remove
+```
+
+PM2 apps are started by PM2 itself (`pm2 startup` + `pm2 save`); MetWatch picks them up automatically.
 
 ### `mw list`
 
@@ -231,7 +290,7 @@ Stop (no auto-restart), restart or reload managed processes. `reload` is a zero-
 
 ### `mw history <name>` / `mw events [name]`
 
-Recorded by the running dashboard or daemon: `history` shows CPU and memory once per minute for the last 24 hours (`--last 6h`), `events` lists starts, stops, crashes, restarts and alerts (`--since 1h`, `--limit`). Both accept `--json`.
+Recorded by the running dashboard or daemon: `history` shows CPU and memory once per minute for the last 24 hours (`--last 6h`), `events` lists starts, stops, crashes, restarts and alerts (`--since 1h`, `--limit`). Both accept `--json`. They are saved in MetWatch's data directory, so restarting the daemon (or the machine) keeps them.
 
 ### `mw wait <name>`
 
@@ -350,8 +409,13 @@ MetWatch reads `metwatch.config.json` from the current working directory at star
 | `managedProcesses` | `array` | `[]` | Processes started by the dashboard or daemon, and startable by name from MCP: `{ "name", "command", "args"?, "autoRestart"?, "cwd"?, "env"?, "inspect"? }` |
 | `logScrollback` | `number` | `500` | Log lines kept per managed process |
 | `integrations.pm2` | `boolean` | `true` | Show and control PM2 apps as `pm2:<app>` |
-| `alerts` | `object` | see below | Webhook alerts for crashes, crash loops and memory limits |
+| `alerts` | `object` | see below | Webhook alerts for crashes, crash loops and memory limits (also editable from the web dashboard) |
+| `web.enabled` | `boolean` | `false` | Serve the web dashboard from the daemon (like `mw daemon start --web`) |
+| `web.port` | `number` | `9615` | Port of the daemon's web dashboard on 127.0.0.1 |
+| `web.allowExec` | `boolean` | `false` | Allow starting new commands from the daemon's web dashboard |
 | `panels` | `object` | all `true` | Initial panel visibility, e.g. `{ "disk": false }` |
+
+**Data directory** — history, events and saved processes live in `%LOCALAPPDATA%\metwatch` (Windows), `~/Library/Application Support/metwatch` (macOS) or `~/.local/state/metwatch` (Linux). Set `METWATCH_HOME` to use another folder.
 
 ---
 
@@ -365,6 +429,7 @@ Alerts are evaluated by the running dashboard or daemon, for MetWatch processes 
     "webhooks": [
       { "url": "https://hooks.slack.com/services/…", "format": "slack" },
       { "url": "https://discord.com/api/webhooks/…", "format": "discord" },
+      { "url": "https://api.telegram.org/bot<token>/sendMessage", "format": "telegram", "chatId": "-1001234567890" },
       { "url": "https://example.com/metwatch", "format": "json" }
     ],
     "crash": true,
@@ -377,11 +442,13 @@ Alerts are evaluated by the running dashboard or daemon, for MetWatch processes 
 
 | Field | Default | Description |
 |---|---|---|
-| `webhooks` | `[]` | POST targets; `format` is `json` (full alert), `slack` (`{text}`) or `discord` (`{content}`) |
+| `webhooks` | `[]` | POST targets; `format` is `json` (full alert), `slack` (`{text}`), `discord` (`{content}`) or `telegram` (Bot API `sendMessage`, needs `chatId`) |
 | `crash` | `true` | Alert when a process exits with an error |
 | `restartLoop` | `{ "restarts": 5, "withinSec": 300 }` | Alert when a process crashes this often in the window; `null` disables |
 | `memoryMB` | `null` | Alert when a process uses more memory (checked once per minute) |
 | `cooldownSec` | `300` | Minimum time between identical alerts for the same process |
+
+**Telegram:** create a bot with [@BotFather](https://t.me/BotFather) and copy its token. Send the bot a message (or add it to your group), then open `https://api.telegram.org/bot<token>/getUpdates` and copy `chat.id` — groups and channels start with `-100`; public channels can use `@channelname` (the bot must be an admin there). In the web dashboard, pick *Telegram* and paste the token and chat ID; the token is stored in the config like any webhook URL, so keep that file private.
 
 ---
 

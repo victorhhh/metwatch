@@ -5,7 +5,9 @@
 // ---------------------------------------------------------------------------
 
 import type { ManagedProcessDef } from './managed-process.types.ts';
-import type { PanelName }         from '../core/event-bus.ts';
+
+/** Dashboard panels that can be toggled. Kept here (not in core/) so browser code can import config types. */
+export type PanelName = 'cpu' | 'memory' | 'disk' | 'network' | 'runtime' | 'processes' | 'logs';
 
 export interface WatchedProcess {
   /** Process name to match (substring match against ProcessInfo.name) */
@@ -22,10 +24,12 @@ export interface WatchedProcess {
 export type PanelVisibility = Partial<Record<PanelName, boolean>>;
 
 export interface AlertWebhook {
-  /** http(s) endpoint that receives a POST per alert */
+  /** http(s) endpoint that receives a POST per alert (Telegram: https://api.telegram.org/bot<token>/sendMessage) */
   url: string;
-  /** Payload shape: generic JSON, Slack ({text}) or Discord ({content}) */
-  format: 'json' | 'slack' | 'discord';
+  /** Payload shape: generic JSON, Slack ({text}), Discord ({content}) or Telegram ({chat_id, text}) */
+  format: 'json' | 'slack' | 'discord' | 'telegram';
+  /** Telegram only: chat to message — a numeric id (groups start with -100) or @channelname */
+  chatId?: string;
 }
 
 export interface AlertsConfig {
@@ -43,6 +47,15 @@ export interface AlertsConfig {
 export interface IntegrationsConfig {
   /** Show and control PM2 apps as `pm2:<name>` when a PM2 daemon is reachable. Default: true */
   pm2: boolean;
+}
+
+export interface WebConfig {
+  /** Serve the web dashboard from the daemon (same as `mw daemon start --web`). Default: false */
+  enabled: boolean;
+  /** Port on 127.0.0.1. Default: 9615 */
+  port: number;
+  /** Allow starting new commands from the dashboard. Default: false */
+  allowExec: boolean;
 }
 
 export interface MetWatchConfig {
@@ -81,6 +94,7 @@ export interface MetWatchConfig {
   /** Notifications for crashes, restart loops and memory limits (dashboard or daemon must be running). */
   alerts: AlertsConfig;
   integrations: IntegrationsConfig;
+  web: WebConfig;
 }
 
 /** Resolved config — all fields guaranteed (defaults merged in) */
@@ -112,4 +126,5 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
     cooldownSec: 300,
   },
   integrations: { pm2: true },
+  web: { enabled: false, port: 9615, allowExec: false },
 };

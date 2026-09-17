@@ -30,7 +30,12 @@ export interface HostSummary {
   version:   string;
   instance:  { mode: 'tui' | 'daemon'; pid: number; cwd: string; startedAt: number } | null;
   pm2:       boolean;
+  /** New processes can be started from the dashboard (--allow-exec). */
+  allowExec: boolean;
 }
+
+export type { AlertTestResult, ConfiguredProcess } from '../types/monitor.types.ts';
+export type { AlertsConfig, AlertWebhook } from '../types/config.types.ts';
 
 export interface SystemState {
   cpu:     CpuMetrics | null;

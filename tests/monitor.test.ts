@@ -90,9 +90,11 @@ describe('monitor', () => {
 
   test('webhook payload formats', () => {
     const alert: Alert = { kind: 'crash', process: 'api', message: 'api crashed', at: 1, host: 'box' };
-    expect(webhookBody('slack', alert)).toEqual({ text: 'MetWatch · box · api crashed' });
-    expect(webhookBody('discord', alert)).toEqual({ content: 'MetWatch · box · api crashed' });
-    expect(webhookBody('json', alert)).toMatchObject({ source: 'metwatch', kind: 'crash', process: 'api', text: 'MetWatch · box · api crashed' });
+    expect(webhookBody({ format: 'slack' }, alert)).toEqual({ text: 'MetWatch · box · api crashed' });
+    expect(webhookBody({ format: 'discord' }, alert)).toEqual({ content: 'MetWatch · box · api crashed' });
+    expect(webhookBody({ format: 'json' }, alert)).toMatchObject({ source: 'metwatch', kind: 'crash', process: 'api', text: 'MetWatch · box · api crashed' });
+    expect(webhookBody({ format: 'telegram', chatId: '-1001234' }, alert))
+      .toEqual({ chat_id: '-1001234', text: 'MetWatch · box · api crashed', disable_web_page_preview: true });
   });
 });
 
@@ -130,5 +132,113 @@ describe('alerts & integrations config', () => {
     expect(config.alerts.restartLoop).toEqual({ restarts: 5, withinSec: 300 });
     expect(config.integrations.pm2).toBe(true);
     expect(warnings).toHaveLength(6);
+  });
+});
+
+describe('monitor persistence', () => {
+  test('history and events survive a restart through the store', async () => {
+    const { createFileMonitorStore, decodeMonitorState, encodeMonitorState } = await import('../src/core/monitor-store.ts');
+    const { mkdtempSync, writeFileSync } = await import('fs');
+    const { join } = await import('path');
+    const { tmpdir } = await import('os');
+    const path = join(mkdtempSync(join(tmpdir(), 'mw-store-')), 'monitor.json');
+    const clock = { t: 10_000_000 };
+    const list = [managed('api', 50 * 1024 * 1024)];
+    const make = () => createMonitor({
+      managed: { getAll: () => list }, alerts: { ...base, webhooks: [] }, hostname: 'box', sampleMs: 3_600_000,
+      now: () => clock.t, store: createFileMonitorStore(path),
+    });
+
+    const first = make();
+    first.start();
+    await first.sample();
+    bus.emit('managed:crashed', { id: 'api', exitCode: 1, restarts: 1 });
+    first.stop();
+
+    clock.t += 60_000;
+    const second = make();
+    second.start();
+    expect(second.history('api', 60).map(p => p.memory)).toEqual([50 * 1024 * 1024]);
+    expect(second.events({ limit: 10 }).map(e => e.kind)).toContain('crashed');
+    await second.sample();
+    second.stop();
+
+    // Data older than the retention window is dropped on load.
+    clock.t += 25 * 60 * 60_000;
+    const third = make();
+    third.start();
+    expect(third.history('api', 24 * 60)).toEqual([]);
+    third.stop();
+
+    // Corrupt or foreign files are ignored, not fatal.
+    writeFileSync(path, '{not json');
+    expect(createFileMonitorStore(path).load()).toBeNull();
+    expect(decodeMonitorState(JSON.stringify({ version: 1, history: { x: [[1, 'bad', 2], [2, 1, 3]] }, events: [{ at: 1, kind: 'nope' }] })))
+      .toEqual({ history: { x: [{ at: 2, cpu: 1, memory: 3 }] }, events: [] });
+    expect(decodeMonitorState(encodeMonitorState({ history: {}, events: [] }))).toEqual({ history: {}, events: [] });
+  });
+
+  test('alerts can be replaced at runtime and tested', async () => {
+    const sent: string[] = [];
+    const m = createMonitor({
+      managed: { getAll: () => [] }, alerts: { ...base, webhooks: [] }, hostname: 'box', sampleMs: 3_600_000,
+      send: async (w) => { if (w.url.includes('fail')) throw new Error('boom'); sent.push(w.url); },
+    });
+    expect(await m.testAlerts()).toEqual([]);
+    m.setAlerts({ ...base, webhooks: [{ url: 'https://ok.example/', format: 'json' }, { url: 'https://fail.example/', format: 'slack' }] });
+    expect(m.alerts().webhooks).toHaveLength(2);
+    expect(await m.testAlerts()).toEqual([
+      { url: 'https://ok.example/', ok: true },
+      { url: 'https://fail.example/', ok: false, error: 'boom' },
+    ]);
+    expect(sent).toEqual(['https://ok.example/']);
+  });
+});
+
+describe('telegram alerts', () => {
+  test('config needs a valid chat id', () => {
+    const ok = resolveConfig({ alerts: { webhooks: [
+      { url: 'https://api.telegram.org/bot123:ABC/sendMessage', format: 'telegram', chatId: '-1001234567890' },
+      { url: 'https://api.telegram.org/bot123:ABC/sendMessage', format: 'telegram', chatId: 987654321 },
+      { url: 'https://api.telegram.org/bot123:ABC/sendMessage', format: 'telegram', chatId: '@alerts_channel' },
+    ] } });
+    expect(ok.warnings).toEqual([]);
+    expect(ok.config.alerts.webhooks.map(w => w.chatId)).toEqual(['-1001234567890', '987654321', '@alerts_channel']);
+
+    const bad = resolveConfig({ alerts: { webhooks: [
+      { url: 'https://api.telegram.org/bot123:ABC/sendMessage', format: 'telegram' },
+      { url: 'https://api.telegram.org/bot123:ABC/sendMessage', format: 'telegram', chatId: 'not a chat' },
+    ] } });
+    expect(bad.config.alerts.webhooks).toEqual([]);
+    expect(bad.warnings).toHaveLength(2);
+  });
+
+  test('delivers sendMessage and reports Telegram errors without leaking the token', async () => {
+    const received: unknown[] = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = await req.json() as { chat_id: string };
+        received.push({ path: new URL(req.url).pathname, body });
+        return body.chat_id === '42'
+          ? Response.json({ ok: true, result: {} })
+          : Response.json({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }, { status: 400 });
+      },
+    });
+    try {
+      const url = `http://127.0.0.1:${server.port}/botSECRET-TOKEN/sendMessage`;
+      const m = createMonitor({
+        managed: { getAll: () => [] }, hostname: 'box', sampleMs: 3_600_000,
+        alerts: { ...base, webhooks: [{ url, format: 'telegram', chatId: '42' }, { url, format: 'telegram', chatId: '7' }] },
+      });
+      const results = await m.testAlerts();
+      expect(results[0]).toEqual({ url, ok: true });
+      expect(results[1]!.ok).toBe(false);
+      expect(results[1]!.error).toContain('chat not found');
+      expect(results[1]!.error).not.toContain('SECRET-TOKEN');
+      expect(received[0]).toMatchObject({ path: '/botSECRET-TOKEN/sendMessage', body: { chat_id: '42' } });
+    } finally {
+      server.stop(true);
+    }
   });
 });

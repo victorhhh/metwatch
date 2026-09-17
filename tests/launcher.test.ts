@@ -28,3 +28,30 @@ describe('buildSpawnArgs', () => {
     expect(buildSpawnArgs({ command: 'node', args: ['--inspect=9229', 'a.js'], inspect: true })).toEqual(['--inspect=9229', 'a.js']);
   });
 });
+
+describe('exit codes', () => {
+  test('exit 0 is a normal stop, a non-zero exit is a crash', async () => {
+    const { createLauncher } = await import('../src/core/launcher.ts');
+    const { bus } = await import('../src/core/event-bus.ts');
+    const events: string[] = [];
+    const unsubs = [
+      bus.on('managed:stopped', ({ id }) => events.push(`stopped:${id}`)),
+      bus.on('managed:crashed', ({ id, exitCode }) => events.push(`crashed:${id}:${exitCode}`)),
+    ];
+    const launcher = createLauncher([
+      { name: 'done', command: process.execPath, args: ['-e', 'process.exit(0)'], autoRestart: false },
+      { name: 'boom', command: process.execPath, args: ['-e', 'process.exit(3)'], autoRestart: false },
+    ]);
+    try {
+      launcher.startAll();
+      const deadline = Date.now() + 10_000;
+      while (events.length < 2 && Date.now() < deadline) await Bun.sleep(50);
+      expect(events.sort()).toEqual(['crashed:boom:3', 'stopped:done']);
+      expect(launcher.get('done')?.status).toBe('stopped');
+      expect(launcher.get('boom')?.status).toBe('crashed');
+    } finally {
+      launcher.stopAll();
+      for (const u of unsubs) u();
+    }
+  }, 15_000);
+});

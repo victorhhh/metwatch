@@ -98,6 +98,16 @@ switch (subcommand) {
     await runWeb(subArgs);
     break;
   }
+  case 'save': {
+    const { runSave } = await import('./commands/save.ts');
+    await runSave(subArgs);
+    break;
+  }
+  case 'startup': {
+    const { runStartup } = await import('./commands/startup.ts');
+    await runStartup(subArgs);
+    break;
+  }
   case 'mcp': {
     const { runMcpCommand } = await import('./commands/mcp.ts');
     await runMcpCommand(subArgs);
@@ -106,9 +116,8 @@ switch (subcommand) {
   }
   case '__daemon': {
     // Internal: body of the detached daemon process (see core/daemon.ts).
-    const cwdIndex = subArgs.indexOf('--cwd');
-    const { runDaemon } = await import('../core/daemon.ts');
-    await runDaemon({ cwd: cwdIndex >= 0 ? subArgs[cwdIndex + 1] ?? process.cwd() : process.cwd(), version: getVersion() });
+    const { runDaemon, parseDaemonArgs } = await import('../core/daemon.ts');
+    await runDaemon({ ...parseDaemonArgs(subArgs), version: getVersion() });
     break;
   }
   case 'help': {

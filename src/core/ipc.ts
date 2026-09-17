@@ -23,9 +23,10 @@ import type { LogLine } from './log-manager.ts';
 import type { EventMap } from './event-bus.ts';
 import type { Snapshot } from './snapshot.ts';
 import type { HistoryPoint, MonitorEvent } from './monitor.ts';
+import type { AlertsConfig } from '../types/config.types.ts';
 import { parseManagedProcessDef } from './config.ts';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const MAX_GREP_LENGTH = 200;
 export const MAX_SNAPSHOT_TOP = 100;
 export const MAX_HISTORY_MINUTES = 24 * 60;
@@ -38,7 +39,12 @@ export interface InstanceInfo {
   protocol:  number;
   cwd:       string;
   startedAt: number;
+  /** Port of the web dashboard served by this instance (daemon --web), if any. */
+  webPort?:  number | null;
 }
+
+import type { AlertTestResult, ConfiguredProcess } from '../types/monitor.types.ts';
+export type { AlertTestResult, ConfiguredProcess };
 
 /** Bus events an instance forwards to `subscribe` clients. */
 export const FORWARDED_EVENTS = [
@@ -69,7 +75,17 @@ export type IpcRequest =
   | { type: 'events'; limit: number; since?: number; process?: string }
   | { type: 'snapshot'; top: number }
   | { type: 'subscribe' }
-  | { type: 'shutdown' };
+  | { type: 'shutdown' }
+  /** Alert rules in effect and the config file they are saved to. */
+  | { type: 'alerts' }
+  /** Replace alert rules and save them to the instance's config file. Validated by the host. */
+  | { type: 'setAlerts'; alerts: unknown }
+  | { type: 'testAlerts' }
+  /** Processes defined in the instance's config (or saved with `mw save`). */
+  | { type: 'configured' }
+  | { type: 'startConfigured'; name: string }
+  /** Link (with session token) of the web dashboard served by this instance. */
+  | { type: 'webLink' };
 
 export type IpcResponse =
   | { type: 'info'; info: InstanceInfo }
@@ -82,7 +98,11 @@ export type IpcResponse =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'history'; name: string; points: HistoryPoint[] }
   | { type: 'events'; events: MonitorEvent[] }
-  | { type: 'event'; event: ForwardedEvent };
+  | { type: 'event'; event: ForwardedEvent }
+  | { type: 'alerts'; alerts: AlertsConfig; configFile: string }
+  | { type: 'alertTest'; results: AlertTestResult[] }
+  | { type: 'configured'; processes: ConfiguredProcess[] }
+  | { type: 'webLink'; url: string | null };
 
 export function safeUserName(): string {
   let name = '';
@@ -132,6 +152,18 @@ export function parseRequest(line: string): IpcRequest | null {
     case 'list':      return { type: 'list' };
     case 'subscribe': return { type: 'subscribe' };
     case 'shutdown':  return { type: 'shutdown' };
+    case 'alerts':     return { type: 'alerts' };
+    case 'testAlerts': return { type: 'testAlerts' };
+    case 'configured': return { type: 'configured' };
+    case 'webLink':    return { type: 'webLink' };
+
+    case 'setAlerts':
+      return isRecord(raw['alerts']) ? { type: 'setAlerts', alerts: raw['alerts'] } : null;
+
+    case 'startConfigured': {
+      const { name } = raw;
+      return nonEmptyString(name) ? { type: 'startConfigured', name } : null;
+    }
 
     case 'logs': {
       const { name, lines, follow, since, grep } = raw;

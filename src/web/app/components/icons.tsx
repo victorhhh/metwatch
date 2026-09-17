@@ -49,3 +49,7 @@ export const IconSquare = (p: IconProps) => <Svg {...p}><circle cx="12" cy="12" 
 export const IconSpin = (p: IconProps) => <Svg {...p}><path d="M21 12a9 9 0 1 1-6.2-8.6" /></Svg>;
 export const IconAlert = (p: IconProps) => <Svg {...p}><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" /></Svg>;
 export const IconPlayCircle = (p: IconProps) => <Svg {...p}><circle cx="12" cy="12" r="9" /><path d="m10 8 6 4-6 4z" /></Svg>;
+export const IconSliders = (p: IconProps) => <Svg {...p}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></Svg>;
+export const IconPlus = (p: IconProps) => <Svg {...p}><path d="M12 5v14M5 12h14" /></Svg>;
+export const IconTrash = (p: IconProps) => <Svg {...p}><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></Svg>;
+export const IconSend = (p: IconProps) => <Svg {...p}><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" /></Svg>;

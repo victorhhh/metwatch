@@ -17,7 +17,9 @@ import type { LogLine, LogManagerHandle } from './log-manager.ts';
 import type { MonitorHandle } from './monitor.ts';
 import type { RegistryHandle } from './registry.ts';
 import type { Snapshot } from './snapshot.ts';
-import { PM2_PREFIX, isPm2Name } from '../types/managed-process.types.ts';
+import { PM2_PREFIX, isPm2Name, type ManagedProcessDef } from '../types/managed-process.types.ts';
+import { CONFIG_FILENAME, parseAlertsStrict, saveAlertsToConfig } from './config.ts';
+import { resolve } from 'path';
 
 export interface RequestContext {
   send:   (msg: IpcResponse) => void;
@@ -38,6 +40,15 @@ export interface RequestHandlerDeps {
   onShutdown?: () => void;
   /** Message for requests that need a running MetWatch instance. */
   noInstanceMessage?: string;
+  /** Host-only features. */
+  host?: {
+    /** Directory of the instance's metwatch.config.json (alert rules are saved there). */
+    configDir:  string;
+    /** Processes from the config and `mw save`, whether loaded or not. */
+    configured: () => ManagedProcessDef[];
+    /** Link to the web dashboard this instance serves, with its session token. */
+    webLink:    () => string | null;
+  };
 }
 
 /** Buffered lines for a logs request, oldest first. Exported for tests. */
@@ -159,6 +170,54 @@ export function createRequestHandler(deps: RequestHandlerDeps): (req: IpcRequest
           bus.on(name, (payload) => ctx.send({ type: 'event', event: { name, payload } as ForwardedEvent }))));
         ctx.send({ type: 'ok', message: 'subscribed' });
         return;
+
+      case 'alerts': {
+        if (!deps.monitor || !deps.host) return reply({ type: 'error', message: needsInstance });
+        return reply({ type: 'alerts', alerts: deps.monitor.alerts(), configFile: resolve(deps.host.configDir, CONFIG_FILENAME) });
+      }
+
+      case 'setAlerts': {
+        if (!deps.monitor || !deps.host) return reply({ type: 'error', message: needsInstance });
+        const parsed = parseAlertsStrict(req.alerts);
+        if ('error' in parsed) return reply({ type: 'error', message: `Invalid alert settings: ${parsed.error}` });
+        const path = saveAlertsToConfig(deps.host.configDir, parsed.alerts);
+        deps.monitor.setAlerts(parsed.alerts);
+        return reply({ type: 'ok', message: `Alert settings saved to ${path}.` });
+      }
+
+      case 'testAlerts': {
+        if (!deps.monitor) return reply({ type: 'error', message: needsInstance });
+        return reply({ type: 'alertTest', results: await deps.monitor.testAlerts() });
+      }
+
+      case 'configured': {
+        if (!deps.host) return reply({ type: 'error', message: needsInstance });
+        return reply({
+          type: 'configured',
+          processes: deps.host.configured().map(d => ({
+            name: d.name, command: d.command, args: d.args, ...(d.cwd ? { cwd: d.cwd } : {}),
+            status: registry.get(d.name)?.status ?? null,
+          })),
+        });
+      }
+
+      case 'startConfigured': {
+        if (!deps.host) return reply({ type: 'error', message: needsInstance });
+        const def = deps.host.configured().find(d => d.name === req.name);
+        if (!def) return reply({ type: 'error', message: `"${req.name}" is not defined in ${CONFIG_FILENAME} or saved with \`mw save\`.` });
+        const loaded = registry.get(def.name);
+        if (loaded && loaded.status !== 'stopped' && loaded.status !== 'crashed') {
+          return reply({ type: 'error', message: `"${def.name}" is already ${loaded.status}.` });
+        }
+        if (loaded) return reply({ type: 'ok', message: await registry.act('restart', def.name), process: registry.get(def.name) });
+        const result = registry.start(def);
+        return reply(result.ok
+          ? { type: 'ok', message: `Started "${def.name}" (pid ${result.process.pid ?? '?'}).`, process: result.process }
+          : { type: 'error', message: result.error });
+      }
+
+      case 'webLink':
+        return reply(deps.host ? { type: 'webLink', url: deps.host.webLink() } : { type: 'error', message: needsInstance });
 
       case 'shutdown':
         if (!deps.onShutdown) return reply({ type: 'error', message: 'This instance can only be closed from its own terminal (press q).' });

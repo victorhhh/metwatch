@@ -19,6 +19,7 @@
 //   4. process.exit(0)
 // ---------------------------------------------------------------------------
 
+import { loadSavedProcesses } from './src/core/saved.ts';
 import os from 'os';
 import { render } from 'ink';
 import React from 'react';
@@ -83,7 +84,7 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
     // Merge managed process defs: config-defined + CLI-supplied (CLI wins by name)
     const cliNames   = new Set(extraDefs.map(d => d.name));
     const mergedDefs = [...config.managedProcesses.filter(d => !cliNames.has(d.name)), ...extraDefs];
-    const host = await createHost({ config, defs: mergedDefs, mode: 'tui', version: getVersion() });
+    const host = await createHost({ config, defs: mergedDefs, known: loadSavedProcesses().defs, mode: 'tui', version: getVersion() });
     source = { launcher: host.launcher, logManager: host.logManager, close: host.stop };
   }
   const { launcher, logManager } = source;

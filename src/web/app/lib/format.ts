@@ -72,3 +72,28 @@ export function niceCeil(v: number): number {
   const step = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10;
   return step * exp;
 }
+
+/** Split a command line into arguments: spaces separate, quotes group ("a b" or 'a b'). */
+export function splitArgs(input: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let has = false;
+  for (const ch of input) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || current) out.push(current);
+      current = '';
+      has = false;
+    } else {
+      current += ch;
+    }
+  }
+  if (has || current) out.push(current);
+  return out;
+}

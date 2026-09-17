@@ -6,8 +6,8 @@
 //   - one random session token per run, printed in the URL; the first visit
 //     swaps it for an HttpOnly, SameSite=Strict cookie and strips it from the URL
 //   - every API call and the WebSocket require that cookie
-//   - Host must be 127.0.0.1/localhost:<port> (blocks DNS rebinding) and
-//     Origin, when sent, must match (blocks cross-site requests)
+//   - Host must be a loopback name on any port (blocks DNS rebinding, allows
+//     SSH tunnels) and Origin, when sent, must match it (blocks cross-site requests)
 //   - strict Content-Security-Policy; the app renders all data as text
 //
 // The browser app (src/web/app) is bundled in memory with Bun.build when the
@@ -22,6 +22,8 @@ import { createHub, type HubHandle } from './hub.ts';
 import type { ProcessAction, ServerMessage } from './protocol.ts';
 import type { ResolvedConfig } from '../types/config.types.ts';
 import { MAX_EVENTS_LIMIT, MAX_GREP_LENGTH, MAX_HISTORY_MINUTES } from '../core/ipc.ts';
+import { parseManagedProcessDef } from '../core/config.ts';
+import type { HostHandle } from '../core/host.ts';
 import { COOKIE, allowedHost, allowedOrigin, hasSession, safeEqual, securityHeaders } from './security.ts';
 const LIVE_TOPIC = 'live';
 const ACTIONS: readonly ProcessAction[] = ['restart', 'stop', 'reload'];
@@ -32,8 +34,14 @@ export interface WebServerHandle {
   stop: () => void;
 }
 
+// API responses close their connection: on localhost a new connection is
+// nearly free, and it rules out requests stalling on a reused keep-alive
+// connection (seen in browsers against Bun on Windows).
 const json = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', connection: 'close' },
+  });
 
 const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>MetWatch</title>
 <body style="font:15px system-ui;display:grid;place-items:center;min-height:90vh;color:#52514e;background:#f9f9f7">
@@ -69,10 +77,33 @@ export async function buildApp(): Promise<AppBundle> {
   return { html, assets };
 }
 
+const MAX_BODY_BYTES = 64 * 1024;
+
+/**
+ * JSON request body, size-limited. Requiring application/json also means a
+ * cross-site form can't send it without a CORS preflight, which is refused.
+ */
+async function readJson(req: Request): Promise<{ value: unknown } | { error: string }> {
+  if (!(req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
+    return { error: 'Expected an application/json body.' };
+  }
+  const text = await req.text();
+  if (text.length > MAX_BODY_BYTES) return { error: 'Request body too large.' };
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return { error: 'Invalid JSON.' };
+  }
+}
+
 export async function startWebServer(opts: {
   config: ResolvedConfig;
   version: string;
   port: number;
+  /** Serve this host in process (the daemon's own dashboard) instead of attaching over IPC. */
+  host?: HostHandle;
+  /** Allow starting arbitrary new commands from the dashboard. */
+  allowExec?: boolean;
 }): Promise<WebServerHandle> {
   const token = randomBytes(24).toString('base64url');
   const bundle = await buildApp();
@@ -82,12 +113,14 @@ export async function startWebServer(opts: {
     config: opts.config,
     version: opts.version,
     broadcast: (msg: ServerMessage) => { server?.publish(LIVE_TOPIC, JSON.stringify(msg)); },
+    ...(opts.host ? { host: opts.host } : {}),
+    allowExec: opts.allowExec === true,
   });
 
   const authed = (req: Request): boolean => hasSession(req, token);
 
-  const guard = (req: Request, port: number): Response | null => {
-    if (!allowedHost(req, port) || !allowedOrigin(req, port)) return new Response('Forbidden', { status: 403 });
+  const guard = (req: Request): Response | null => {
+    if (!allowedHost(req) || !allowedOrigin(req)) return new Response('Forbidden', { status: 403 });
     if (!authed(req)) return json({ error: 'Not authenticated. Open the link printed by `mw web`.' }, 401);
     return null;
   };
@@ -97,11 +130,9 @@ export async function startWebServer(opts: {
     port: opts.port,
     development: false,
     async fetch(req, srv) {
-      const port = srv.port!;
       const url = new URL(req.url);
-      const headers = securityHeaders(port);
-
-      if (!allowedHost(req, port)) return new Response('Forbidden', { status: 403 });
+      if (!allowedHost(req)) return new Response('Forbidden', { status: 403 });
+      const headers = securityHeaders(req);
 
       // Entry: exchange the one-time URL token for a session cookie.
       if (url.pathname === '/') {
@@ -131,14 +162,14 @@ export async function startWebServer(opts: {
       }
 
       if (url.pathname === '/ws') {
-        const denied = guard(req, port);
+        const denied = guard(req);
         if (denied) return denied;
         if (srv.upgrade(req, { data: { connected: true } })) return undefined;
         return new Response('WebSocket upgrade failed', { status: 400 });
       }
 
       if (url.pathname.startsWith('/api/')) {
-        const denied = guard(req, port);
+        const denied = guard(req);
         if (denied) return denied;
         try {
           return await api(req, url);
@@ -199,6 +230,41 @@ export async function startWebServer(opts: {
       if (!ACTIONS.includes(kind)) return json({ error: 'unknown action' }, 400);
       const result = await hub.act(kind, name);
       return json(result, result.ok ? 200 : 409);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/configured') {
+      return json({ processes: await hub.configured() });
+    }
+
+    const startConfigured = url.pathname.match(/^\/api\/configured\/([^/]+)\/start$/);
+    if (req.method === 'POST' && startConfigured) {
+      const result = await hub.startConfigured(decodeURIComponent(startConfigured[1]!));
+      return json(result, result.ok ? 200 : 409);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/processes') {
+      if (!opts.allowExec) {
+        return json({ error: 'Starting new commands from the dashboard is off. Run `mw web --allow-exec` to enable it.' }, 403);
+      }
+      const body = await readJson(req);
+      if ('error' in body) return json({ error: body.error }, 400);
+      const parsed = parseManagedProcessDef(body.value, 'process');
+      if ('error' in parsed) return json({ error: parsed.error }, 400);
+      const result = await hub.start(parsed.def);
+      return json(result, result.ok ? 200 : 409);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/alerts') return json(await hub.alerts());
+
+    if (req.method === 'PUT' && url.pathname === '/api/alerts') {
+      const body = await readJson(req);
+      if ('error' in body) return json({ error: body.error }, 400);
+      const result = await hub.setAlerts(body.value);
+      return json(result, result.ok ? 200 : 400);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/alerts/test') {
+      return json({ results: await hub.testAlerts() });
     }
 
     return json({ error: 'not found' }, 404);

@@ -15,11 +15,14 @@ import { createLauncher } from './launcher.ts';
 import { createLogManager, type LogManagerHandle } from './log-manager.ts';
 import { createRuntimeManager, extractInspectorUrl, type RuntimeManagerHandle } from './runtime-manager.ts';
 import { createRegistry, type RegistryHandle } from './registry.ts';
-import { createMonitor, type MonitorHandle } from './monitor.ts';
+import { createMonitor, type MonitorHandle, type MonitorStore } from './monitor.ts';
+import { createFileMonitorStore } from './monitor-store.ts';
+import { mergeDefs } from './saved.ts';
 import { startIpcServer, type IpcServerHandle } from './ipc-server.ts';
 import { removeRuntimeMetrics } from './state-manager.ts';
 import { collectSnapshot } from './snapshot.ts';
-import { PROTOCOL_VERSION, type InstanceInfo } from './ipc.ts';
+import { PROTOCOL_VERSION, type InstanceInfo, type IpcRequest, type IpcResponse } from './ipc.ts';
+import { createRequestHandler, type RequestHandlerDeps } from './request-handler.ts';
 import { createPm2Source } from '../integrations/pm2/source.ts';
 import type { ResolvedConfig } from '../types/config.types.ts';
 import type { ManagedProcessDef } from '../types/managed-process.types.ts';
@@ -32,6 +35,10 @@ export interface HostOptions {
   /** Allow IPC `shutdown` (daemon only). */
   onShutdown?: () => void;
   endpoint?: string;
+  /** Processes that can be started by name but don't start automatically (saved with `mw save`). */
+  known?: ManagedProcessDef[];
+  /** Where history and events persist. Default: monitor.json in the data dir; null keeps them in memory. */
+  store?: MonitorStore | null;
 }
 
 export interface HostHandle {
@@ -42,6 +49,13 @@ export interface HostHandle {
   monitor:        MonitorHandle;
   /** null when another instance already owns the IPC endpoint */
   ipc:            IpcServerHandle | null;
+  /**
+   * Answer a request in process, exactly as the IPC server would (for a web
+   * dashboard running inside this host). Streaming requests end immediately.
+   */
+  request:        (req: IpcRequest) => Promise<IpcResponse[]>;
+  /** Publish the web dashboard served by this host (shown by `mw web` and `mw daemon status`). */
+  setWeb:         (web: { url: string; port: number } | null) => void;
   /** Stop IPC, monitoring and MetWatch's own processes (never PM2 apps). */
   stop:           () => void;
 }
@@ -59,7 +73,8 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
       })
     : null;
   const registry  = createRegistry(launcher, pm2);
-  const monitor   = createMonitor({ managed: registry, alerts: config.alerts, hostname: os.hostname() });
+  const store     = opts.store === undefined ? createFileMonitorStore() : opts.store;
+  const monitor   = createMonitor({ managed: registry, alerts: config.alerts, hostname: os.hostname(), ...(store ? { store } : {}) });
   const startedAt = Date.now();
   const unsubs: Array<() => void> = [];
 
@@ -83,11 +98,12 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
   // Connects if a PM2 daemon is reachable, otherwise keeps retrying quietly.
   await pm2?.start();
 
-  const ipc = await startIpcServer({
+  let web: { url: string; port: number } | null = null;
+  const configDir = process.cwd();
+  const deps: RequestHandlerDeps = {
     registry,
     logManager,
     monitor,
-    endpoint: opts.endpoint,
     onShutdown: opts.onShutdown,
     info: () => ({
       mode: opts.mode,
@@ -96,9 +112,32 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
       protocol: PROTOCOL_VERSION,
       cwd: process.cwd(),
       startedAt,
+      webPort: web?.port ?? null,
     }),
     snapshot: (top) => collectSnapshot({ top, managed: registry.getAll() }),
-  });
+    host: {
+      configDir,
+      configured: () => mergeDefs(opts.defs, opts.known ?? []),
+      webLink: () => web?.url ?? null,
+    },
+  };
+  const ipc = await startIpcServer({ ...deps, endpoint: opts.endpoint });
+  const handle = createRequestHandler(deps);
+
+  async function request(req: IpcRequest): Promise<IpcResponse[]> {
+    const out: IpcResponse[] = [];
+    await new Promise<void>((done) => {
+      handle(req, {
+        send: (msg) => { out.push(msg); },
+        end: done,
+        stream: (unsubs) => { for (const u of unsubs) u(); done(); },
+      }).catch((err: unknown) => {
+        out.push({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+        done();
+      });
+    });
+    return out;
+  }
 
   let stopped = false;
   return {
@@ -107,6 +146,8 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
     runtimeManager,
     monitor,
     ipc,
+    request,
+    setWeb: (next) => { web = next; },
     stop(): void {
       if (stopped) return;
       stopped = true;

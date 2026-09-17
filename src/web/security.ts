@@ -27,16 +27,26 @@ export function cookieValue(req: Request, name: string): string | null {
   return null;
 }
 
-/** Host must name the loopback server itself — blocks DNS rebinding. */
-export function allowedHost(req: Request, port: number): boolean {
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * Host must be a loopback name — blocks DNS rebinding, where a hostile site's
+ * name resolves to 127.0.0.1. Any port is accepted so the dashboard also works
+ * through an SSH tunnel on a different local port (ssh -L 8080:127.0.0.1:9615).
+ */
+export function allowedHost(req: Request): boolean {
   const host = req.headers.get('host');
-  return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+  if (!host) return false;
+  const match = /^(\[::1\]|[^:]+)(?::(\d{1,5}))?$/.exec(host.toLowerCase());
+  return match !== null && LOOPBACK_HOSTS.has(match[1]!);
 }
 
-/** Origin, when the browser sends one, must be this server — blocks cross-site requests. */
-export function allowedOrigin(req: Request, port: number): boolean {
+/** Origin, when the browser sends one, must be this same host — blocks cross-site requests. */
+export function allowedOrigin(req: Request): boolean {
   const origin = req.headers.get('origin');
-  return origin === null || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+  if (origin === null) return true;
+  const host = req.headers.get('host');
+  return host !== null && allowedHost(req) && origin.toLowerCase() === `http://${host.toLowerCase()}`;
 }
 
 export function hasSession(req: Request, token: string): boolean {
@@ -44,11 +54,13 @@ export function hasSession(req: Request, token: string): boolean {
   return c !== null && safeEqual(c, token);
 }
 
-export function securityHeaders(port: number): Record<string, string> {
+export function securityHeaders(req: Request): Record<string, string> {
+  // Only called after allowedHost(), so the value is a plain loopback host[:port].
+  const host = req.headers.get('host') ?? '127.0.0.1';
   return {
     'content-security-policy':
       `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; ` +
-      `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+      `connect-src 'self' ws://${host}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     'x-frame-options': 'DENY',

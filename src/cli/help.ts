@@ -23,6 +23,8 @@ Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
   history <name>           CPU / memory history (last 24h, per minute)
   events [name]            Lifecycle events and alerts
   daemon start|stop|status Run managed processes in the background, no TUI
+  save                     Remember running processes (restored by --resurrect)
+  startup [remove|status]  Start the daemon automatically when you sign in
 
 System & agents:
   snapshot                 Print system metrics and top processes once
@@ -161,18 +163,57 @@ in metwatch.config.json under "alerts" and can be sent to webhooks.
 `;
 
 export const HELP_WEB = `Usage:
-  mw web [--port <n>] [--no-open]
+  mw web [--port <n>] [--no-open] [--allow-exec]
 
 Open the MetWatch web dashboard: system metrics, managed processes and PM2
-apps with history charts, live logs, events and restart / reload / stop.
+apps with history charts, live logs, events, restart / reload / stop, starting
+configured processes and alert settings.
 
 The dashboard listens on 127.0.0.1 only and is protected by a one-time token
 in the printed link. It attaches to the running MetWatch instance and starts
 the daemon if none runs. Ctrl+C stops the dashboard; processes keep running.
+If the daemon already serves the dashboard (mw daemon start --web), this
+prints and opens its link instead.
+
+On a server, keep it private and use an SSH tunnel from your computer:
+  ssh -N -L 9615:127.0.0.1:9615 you@server     then open the printed link
 
 Options:
-  --port <n>    Port to listen on  (default: 9615, or a free port if busy)
-  --no-open     Don't open the browser
+  --port <n>      Port to listen on  (default: 9615, or a free port if busy)
+  --no-open       Don't open the browser
+  --allow-exec    Allow starting new commands from the dashboard (off by
+                  default; configured processes can always be started)
+`;
+
+export const HELP_SAVE = `\
+Usage:
+  mw save [--json]
+
+Remember the MetWatch processes running now (command, arguments, directory,
+environment) so they start again with \`mw daemon start --resurrect\` or at
+sign-in after \`mw startup\`. Saving again replaces the list. PM2 apps are not
+included: save those with \`pm2 save\`.
+
+The list is stored privately in MetWatch's data directory.
+`;
+
+export const HELP_STARTUP = `\
+Usage:
+  mw startup [install] [--cwd <dir>] [--web] [--json]
+  mw startup remove [--json]
+  mw startup status [--json]
+
+Start the MetWatch daemon automatically, with the processes saved by
+\`mw save\`. No administrator rights needed:
+  Windows   a launcher in your Startup folder (runs when you sign in)
+  Linux     a systemd user service (add \`loginctl enable-linger $USER\` to
+            start at boot without signing in)
+  macOS     a LaunchAgent (runs when you sign in)
+
+Options:
+  --cwd <dir>   Directory whose metwatch.config.json the daemon loads
+                (default: current directory)
+  --web         Also serve the web dashboard (open it with \`mw web\`)
 `;
 
 export const HELP_WAIT = `\
@@ -208,7 +249,7 @@ Options:
 
 export const HELP_DAEMON = `\
 Usage:
-  mw daemon start [--cwd <dir>] [--json]
+  mw daemon start [--cwd <dir>] [--web] [--port <n>] [--resurrect] [--json]
   mw daemon stop [--json]
   mw daemon status [--json]
 
@@ -219,6 +260,13 @@ while it runs attaches the dashboard to it.
 
 Only one MetWatch instance per user owns managed processes: stop an open
 dashboard before starting the daemon.
+
+Options:
+  --web          Serve the web dashboard from the daemon, always on while it
+                 runs (config: "web": { "enabled": true }). Get the link with
+                 \`mw web\`.
+  --port <n>     Web dashboard port (default: 9615)
+  --resurrect    Also start the processes saved with \`mw save\`
 `;
 
 export const HELP_MCP = `\
@@ -243,6 +291,8 @@ Example client configuration:
 
 export const COMMAND_HELP: Record<string, string> = {
   web:      HELP_WEB,
+  save:     HELP_SAVE,
+  startup:  HELP_STARTUP,
   reload:   HELP_RELOAD,
   history:  HELP_HISTORY,
   events:   HELP_EVENTS,

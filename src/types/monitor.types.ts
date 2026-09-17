@@ -25,3 +25,19 @@ export interface HistoryPoint {
   cpu:    number | null;
   memory: number | null;
 }
+
+/** A configured process as clients see it (no environment: it may hold secrets). */
+export interface ConfiguredProcess {
+  name:    string;
+  command: string;
+  args:    string[];
+  cwd?:    string;
+  /** Status of the loaded process; null when it isn't loaded (never started). */
+  status:  'running' | 'stopped' | 'crashed' | 'restarting' | null;
+}
+
+export interface AlertTestResult {
+  url:    string;
+  ok:     boolean;
+  error?: string;
+}

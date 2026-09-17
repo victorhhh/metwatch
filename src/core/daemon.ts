@@ -2,6 +2,8 @@
 // Daemon — headless host that keeps managed processes running without a TUI.
 //
 //   mw daemon start           → spawnDaemon(): detached `mw __daemon --cwd <dir>`
+//     --web                   also serve the web dashboard (config: web.enabled)
+//     --resurrect             also start the processes saved with `mw save`
 //   mw start app.ts --detach  → ensureInstance() then an IPC `start`
 //   mw daemon stop            → IPC `shutdown`
 //
@@ -20,8 +22,45 @@ import { createHost } from './host.ts';
 import { getInstanceInfo } from './ipc-client.ts';
 import { safeUserName, type InstanceInfo } from './ipc.ts';
 import { disposeSharedPowerShell } from '../services/powershell.ts';
+import { loadSavedProcesses, mergeDefs } from './saved.ts';
+
+export interface DaemonOptions {
+  /** Serve the web dashboard; undefined follows the config (web.enabled). */
+  web?:       boolean;
+  webPort?:   number;
+  resurrect?: boolean;
+}
+
+/** `__daemon` arguments for these options. Exported for tests and startup entries. */
+export function daemonArgs(cwd: string, opts: DaemonOptions = {}): string[] {
+  const args = ['__daemon', '--cwd', cwd];
+  if (opts.web) args.push('--web');
+  if (opts.webPort !== undefined) args.push('--web-port', String(opts.webPort));
+  if (opts.resurrect) args.push('--resurrect');
+  return args;
+}
+
+/** Parse `__daemon` arguments. Exported for tests. */
+export function parseDaemonArgs(argv: string[]): { cwd: string } & DaemonOptions {
+  const at = (flag: string): string | undefined => {
+    const i = argv.indexOf(flag);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+  const port = at('--web-port');
+  return {
+    cwd: at('--cwd') ?? process.cwd(),
+    ...(argv.includes('--web') ? { web: true } : {}),
+    ...(port !== undefined && /^\d+$/.test(port) ? { webPort: Number(port) } : {}),
+    ...(argv.includes('--resurrect') ? { resurrect: true } : {}),
+  };
+}
 
 const START_TIMEOUT_MS = 8_000;
+
+/** Absolute path of the CLI entry point (bin/mw.ts). */
+export function mwScriptPath(): string {
+  return resolve(import.meta.dir, '../../bin/mw.ts');
+}
 
 export function daemonLogPath(): string {
   return join(os.tmpdir(), `metwatch-${safeUserName()}-daemon.log`);
@@ -36,10 +75,12 @@ function log(message: string): void {
 }
 
 /** Body of the `mw __daemon` process. */
-export async function runDaemon(opts: { cwd: string; version: string }): Promise<void> {
+export async function runDaemon(opts: { cwd: string; version: string } & DaemonOptions): Promise<void> {
   process.chdir(opts.cwd);
   const { config, warnings } = loadConfig();
   for (const w of warnings) log(`config: ${w}`);
+  const saved = loadSavedProcesses();
+  for (const w of saved.warnings) log(`saved processes: ${w}`);
 
   bus.on('app:error', ({ source, error }) => log(`error [${source}]: ${error.message}`));
 
@@ -48,27 +89,50 @@ export async function runDaemon(opts: { cwd: string; version: string }): Promise
     if (shuttingDown) return;
     shuttingDown = true;
     log('shutting down');
+    web?.stop();
     host.stop();
     disposeSharedPowerShell();
     // Give children a moment to receive SIGTERM before exiting.
     setTimeout(() => process.exit(0), 500);
   };
 
+  let web: { stop: () => void } | null = null;
   const host = await createHost({
     config,
-    defs: config.managedProcesses,
+    defs: opts.resurrect ? mergeDefs(config.managedProcesses, saved.defs) : config.managedProcesses,
+    known: saved.defs,
     mode: 'daemon',
     version: opts.version,
     onShutdown: shutdown,
   });
 
   if (!host.ipc) {
+    // Not a failure: startup entries (systemd, launchd) must not restart-loop
+    // when a daemon is already running.
     log('another MetWatch instance already owns the IPC endpoint; exiting');
     host.stop();
-    process.exit(1);
+    process.exit(0);
   }
 
-  log(`started (pid ${process.pid}, cwd ${process.cwd()})`);
+  log(`started (pid ${process.pid}, cwd ${process.cwd()}${opts.resurrect ? `, restored ${saved.defs.length} saved process(es)` : ''})`);
+
+  if (opts.web ?? config.web.enabled) {
+    const port = opts.webPort ?? config.web.port;
+    try {
+      const { startWebServer } = await import('../web/server.ts');
+      const start = (p: number) => startWebServer({ config, version: opts.version, port: p, host, allowExec: config.web.allowExec });
+      const server = await start(port).catch(async (err: unknown) => {
+        if (!(err instanceof Error && /in use|EADDRINUSE/i.test(err.message))) throw err;
+        log(`web: port ${port} is in use; using a free port`);
+        return start(0);
+      });
+      web = server;
+      host.setWeb({ url: server.url, port: server.port });
+      log(`web dashboard on 127.0.0.1:${server.port} (run \`mw web\` for the link)`);
+    } catch (err) {
+      log(`web: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
   process.on('uncaughtException', (err) => log(`uncaught: ${err.stack ?? err.message}`));
@@ -76,9 +140,8 @@ export async function runDaemon(opts: { cwd: string; version: string }): Promise
 }
 
 /** Launch a detached daemon for `cwd` and wait until it answers. */
-export async function spawnDaemon(cwd: string): Promise<InstanceInfo> {
-  const binPath = resolve(import.meta.dir, '../../bin/mw.ts');
-  const child = spawn(process.execPath, [binPath, '__daemon', '--cwd', resolve(cwd)], {
+export async function spawnDaemon(cwd: string, opts: DaemonOptions = {}): Promise<InstanceInfo> {
+  const child = spawn(process.execPath, [mwScriptPath(), ...daemonArgs(resolve(cwd), opts)], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,

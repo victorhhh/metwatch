@@ -9,6 +9,7 @@ import { bytes, displayName, loadTone, percent, uptime } from '../lib/format.ts'
 import { href } from '../lib/router.ts';
 import { Card, Empty, Meter, Segmented, SourceBadge, StatusPill } from '../components/ui.tsx';
 import { ProcessActions } from '../components/actions.tsx';
+import { LaunchCard } from '../components/launch.tsx';
 import { IconBoxes, IconSearch } from '../components/icons.tsx';
 
 type SortKey = 'name' | 'cpu' | 'memory' | 'restarts' | 'uptime';
@@ -54,6 +55,7 @@ export function Processes(): React.ReactElement {
   const hasPm2 = processes.some(p => p.source === 'pm2');
 
   return (
+    <div className="grid">
     <Card flush>
       <div className="toolbar" style={{ padding: '4px 18px 14px' }}>
         <label className="input-wrap">
@@ -121,5 +123,7 @@ export function Processes(): React.ReactElement {
         </div>
       )}
     </Card>
+    <LaunchCard />
+    </div>
   );
 }
