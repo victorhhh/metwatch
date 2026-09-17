@@ -14,6 +14,7 @@ import { IconPlay, IconPlus } from './icons.tsx';
 
 export function LaunchCard(): React.ReactElement | null {
   const allowExec = useLive(s => s.host?.allowExec === true);
+  const viewer = useLive(s => s.me?.role !== 'admin');
   // Refetch when the process list changes (something started or stopped).
   const names = useLive(s => s.processes.map(p => `${p.name}:${p.status}`));
   const [configured, setConfigured] = useState<ConfiguredProcess[] | null>(null);
@@ -24,10 +25,10 @@ export function LaunchCard(): React.ReactElement | null {
   const load = useCallback(() => {
     fetchConfigured().then(setConfigured).catch(() => setConfigured([]));
   }, []);
-  useEffect(load, [load, names.join('|')]);
+  useEffect(() => { if (!viewer) load(); }, [load, viewer, names.join('|')]);
 
   const startable = (configured ?? []).filter(p => p.status === null || p.status === 'stopped' || p.status === 'crashed');
-  if (configured === null || (startable.length === 0 && !allowExec)) return null;
+  if (viewer || configured === null || (startable.length === 0 && !allowExec)) return null;
 
   const start = async (name: string): Promise<void> => {
     setBusy(name);

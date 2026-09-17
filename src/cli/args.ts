@@ -11,7 +11,9 @@ import { disposeLocalBackend, enableLocalBackend } from '../core/local-backend.t
 import { EXIT_USAGE } from './output.ts';
 import { getVersion } from '../utils/version.ts';
 
-const rawArgs = process.argv.slice(2);
+// `mw --remote <name>` is shorthand for `mw monitor --remote <name>`.
+const argv = process.argv.slice(2);
+const rawArgs = argv[0] === '--remote' ? ['monitor', ...argv] : argv;
 const subIndex = rawArgs.findIndex(a => !a.startsWith('-'));
 const subcommand = subIndex === -1 ? undefined : rawArgs[subIndex];
 const topFlags = subIndex === -1 ? rawArgs : rawArgs.slice(0, subIndex);
@@ -96,6 +98,21 @@ switch (subcommand) {
   case 'web': {
     const { runWeb } = await import('./commands/web.ts');
     await runWeb(subArgs);
+    break;
+  }
+  case 'user': {
+    const { runUser } = await import('./commands/accounts.ts');
+    await runUser(subArgs);
+    break;
+  }
+  case 'token': {
+    const { runToken } = await import('./commands/accounts.ts');
+    await runToken(subArgs);
+    break;
+  }
+  case 'remote': {
+    const { runRemote } = await import('./commands/remote.ts');
+    await runRemote(subArgs);
     break;
   }
   case 'save': {

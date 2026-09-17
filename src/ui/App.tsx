@@ -114,6 +114,8 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
     return () => clearTimeout(t);
   }, [flash]);
 
+  useEffect(() => bus.on('ui:notice', ({ text, tone }) => showFlash(text, tone)), [showFlash]);
+
   useEffect(() => bus.on('process:kill:result', ({ pid, success, error }) => {
     showFlash(success ? `Process ${pid} terminated.` : `Kill failed for ${pid}: ${error ?? 'unknown error'}`, success ? 'success' : 'error');
   }), [showFlash]);

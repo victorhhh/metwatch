@@ -15,6 +15,8 @@ export interface HostInfo {
   bootTime: number;
   /** True when the dashboard is attached to a background daemon */
   attached?: boolean;
+  /** Name of the remote server shown (mw remote open) */
+  remote?: string;
 }
 
 // ── Header ────────────────────────────────────────────────────────────────────
@@ -48,7 +50,9 @@ export function Header({ host, width, managedCount, pm2Count = 0 }: { host: Host
       <Box width={Math.max(0, width - rightWidth)} flexShrink={0}>
         <Text wrap="truncate">
           <Text inverse bold color={ACCENT.cpu}> ◆ MetWatch </Text>
-          {host.attached && <Text color={ACCENT.runtime} bold> ● daemon</Text>}
+          {host.remote
+            ? <Text color={ACCENT.network} bold> ● remote: {host.remote}</Text>
+            : host.attached && <Text color={ACCENT.runtime} bold> ● daemon</Text>}
           <Text color={MUTED}>  {facts.join(' · ')}</Text>
         </Text>
       </Box>

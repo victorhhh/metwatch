@@ -29,6 +29,9 @@ export interface DaemonOptions {
   web?:       boolean;
   webPort?:   number;
   resurrect?: boolean;
+  /** Serve the dashboard for remote sign-in (web.remote); undefined follows the config. */
+  remote?:    boolean;
+  listen?:    string;
 }
 
 /** `__daemon` arguments for these options. Exported for tests and startup entries. */
@@ -37,6 +40,8 @@ export function daemonArgs(cwd: string, opts: DaemonOptions = {}): string[] {
   if (opts.web) args.push('--web');
   if (opts.webPort !== undefined) args.push('--web-port', String(opts.webPort));
   if (opts.resurrect) args.push('--resurrect');
+  if (opts.remote) args.push('--remote');
+  if (opts.listen) args.push('--listen', opts.listen);
   return args;
 }
 
@@ -52,6 +57,8 @@ export function parseDaemonArgs(argv: string[]): { cwd: string } & DaemonOptions
     ...(argv.includes('--web') ? { web: true } : {}),
     ...(port !== undefined && /^\d+$/.test(port) ? { webPort: Number(port) } : {}),
     ...(argv.includes('--resurrect') ? { resurrect: true } : {}),
+    ...(argv.includes('--remote') ? { remote: true } : {}),
+    ...(at('--listen') ? { listen: at('--listen')! } : {}),
   };
 }
 
@@ -120,15 +127,22 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
     const port = opts.webPort ?? config.web.port;
     try {
       const { startWebServer } = await import('../web/server.ts');
-      const start = (p: number) => startWebServer({ config, version: opts.version, port: p, host, allowExec: config.web.allowExec });
+      const { resolveRemoteAccess } = await import('../web/access.ts');
+      const remote = resolveRemoteAccess(config.web, {
+        ...(opts.remote !== undefined ? { remote: opts.remote } : {}),
+        ...(opts.listen !== undefined ? { listen: opts.listen } : {}),
+      });
+      const start = (p: number) => startWebServer({ config, version: opts.version, port: p, host, allowExec: config.web.allowExec, ...(remote ? { remote } : {}) });
       const server = await start(port).catch(async (err: unknown) => {
         if (!(err instanceof Error && /in use|EADDRINUSE/i.test(err.message))) throw err;
         log(`web: port ${port} is in use; using a free port`);
         return start(0);
       });
       web = server;
-      host.setWeb({ url: server.url, port: server.port });
-      log(`web dashboard on 127.0.0.1:${server.port} (run \`mw web\` for the link)`);
+      host.setWeb({ url: server.url, urls: server.urls, port: server.port, remote: server.remote, fingerprint: server.fingerprint });
+      log(server.remote
+        ? `web dashboard for remote sign-in on ${server.urls.join(', ')}${server.fingerprint ? ` (certificate SHA-256 ${server.fingerprint})` : ''}`
+        : `web dashboard on 127.0.0.1:${server.port} (run \`mw web\` for the link)`);
     } catch (err) {
       log(`web: ${err instanceof Error ? err.message : String(err)}`);
     }

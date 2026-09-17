@@ -10,7 +10,7 @@ Usage:
 
 Dashboards:
   monitor                  Open the terminal dashboard (default command)
-  web                      Open the web dashboard in your browser (local only)
+  web                      Open the web dashboard (local, or --remote with sign-in)
   start <file>             Run a script as a managed process (TUI, or --detach)
 
 Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
@@ -24,6 +24,8 @@ Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
   events [name]            Lifecycle events and alerts
   daemon start|stop|status Run managed processes in the background, no TUI
   save                     Remember running processes (restored by --resurrect)
+  user / token             Accounts for remote access to the web dashboard
+  remote add|list|open     Watch other servers (terminal dashboard, status)
   startup [remove|status]  Start the daemon automatically when you sign in
 
 System & agents:
@@ -52,11 +54,14 @@ PM2: apps of a running PM2 daemon appear automatically as pm2:<name>.
 
 export const HELP_MONITOR = `\
 Usage:
-  mw monitor
+  mw monitor [--remote <name>]
 
 Open the TUI dashboard. Requires an interactive terminal; without one, prints
 a one-time snapshot instead (see "mw snapshot"). If a daemon is running, the
 dashboard attaches to it and quitting leaves its processes running.
+
+With --remote <name>, shows a server saved with \`mw remote add\` instead of
+this machine (same as \`mw remote open <name>\`).
 `;
 
 export const HELP_START = `\
@@ -163,7 +168,8 @@ in metwatch.config.json under "alerts" and can be sent to webhooks.
 `;
 
 export const HELP_WEB = `Usage:
-  mw web [--port <n>] [--no-open] [--allow-exec]
+  mw web [--port <n>] [--no-open] [--allow-exec] [--remote [--listen <ip>]]
+  mw web cert [--regenerate] [--json]
 
 Open the MetWatch web dashboard: system metrics, managed processes and PM2
 apps with history charts, live logs, events, restart / reload / stop, starting
@@ -175,7 +181,13 @@ the daemon if none runs. Ctrl+C stops the dashboard; processes keep running.
 If the daemon already serves the dashboard (mw daemon start --web), this
 prints and opens its link instead.
 
-On a server, keep it private and use an SSH tunnel from your computer:
+Remote access (--remote, or "web": { "remote": true }): listens on the network
+over HTTPS and asks for a username and password. Create accounts first with
+\`mw user add <name> --role admin|viewer\`. Without a certificate configured,
+MetWatch creates a self-signed one; \`mw web cert\` shows its fingerprint so
+people can check it the first time their browser warns about it.
+
+Without --remote it stays private; on a server use an SSH tunnel instead:
   ssh -N -L 9615:127.0.0.1:9615 you@server     then open the printed link
 
 Options:
@@ -183,6 +195,62 @@ Options:
   --no-open       Don't open the browser
   --allow-exec    Allow starting new commands from the dashboard (off by
                   default; configured processes can always be started)
+  --remote        Accept remote sign-ins (HTTPS, users and roles)
+  --listen <ip>   Address for remote access (default: 0.0.0.0, all interfaces)
+  --regenerate    With cert: replace the self-signed certificate
+`;
+
+export const HELP_REMOTE = `\
+Usage:
+  mw remote add <name> <address> [--user <name>] [--viewer] [--fingerprint <sha256>] [--yes]
+  mw remote list [--json]
+  mw remote open <name>
+  mw remote remove <name>
+
+Watch servers that run MetWatch with remote access (on the server:
+\`mw daemon start --web --remote\` and \`mw user add\`).
+
+  add      Signs in once and saves a token for this computer. <address> is
+           "server", "server:9615" or a full https:// URL. For self-signed
+           certificates it shows the fingerprint to compare with
+           \`mw web cert\` on the server, then pins it.
+  list     Every saved server with CPU, memory, disk, processes and alerts.
+  open     The terminal dashboard of that server (actions follow your role).
+  remove   Forgets the server and revokes its token there.
+
+Options:
+  --user <name>          Username (asked for otherwise)
+  --viewer               Ask for a read-only token even if the user is admin
+  --fingerprint <sha256> Expected certificate fingerprint (non-interactive)
+  --yes, -y              Trust the certificate shown without asking
+`;
+
+export const HELP_USER = `\
+Usage:
+  mw user add <name> [--role admin|viewer]
+  mw user list [--json]
+  mw user passwd <name>
+  mw user role <name> <admin|viewer>
+  mw user remove <name>
+
+Accounts for remote access to the web dashboard (--remote). Admins can do
+everything; viewers can look at metrics, processes, logs and events but not
+change anything. The first user is an admin; later ones default to viewer.
+Passwords (10+ characters) are asked for without echo, or read from stdin.
+
+Changes apply to a running daemon right away. Removing a user also removes
+their tokens and ends their sessions.
+`;
+
+export const HELP_TOKEN = `\
+Usage:
+  mw token create --user <name> [--name <label>] [--role viewer] [--json]
+  mw token list [--json]
+  mw token revoke <id|name>
+
+API tokens let the remote terminal (\`mw remote\`) and central dashboards reach
+this server without a password. A token never has more rights than its user.
+The secret is shown once; only a hash is stored.
 `;
 
 export const HELP_SAVE = `\
@@ -267,6 +335,9 @@ Options:
                  \`mw web\`.
   --port <n>     Web dashboard port (default: 9615)
   --resurrect    Also start the processes saved with \`mw save\`
+  --remote       Serve the web dashboard for remote sign-in (needs --web and a
+                 user: \`mw user add\`)
+  --listen <ip>  Address for remote access (default: 0.0.0.0)
 `;
 
 export const HELP_MCP = `\
@@ -292,6 +363,9 @@ Example client configuration:
 export const COMMAND_HELP: Record<string, string> = {
   web:      HELP_WEB,
   save:     HELP_SAVE,
+  user:     HELP_USER,
+  remote:   HELP_REMOTE,
+  token:    HELP_TOKEN,
   startup:  HELP_STARTUP,
   reload:   HELP_RELOAD,
   history:  HELP_HISTORY,

@@ -117,6 +117,20 @@ export function buildDiskIo(
   };
 }
 
+// Read-only images and virtual mounts that are always full or irrelevant:
+// snap packages (squashfs, always 100%), ISO images, container layers,
+// in-memory filesystems and WSL internals.
+const IGNORED_FS_TYPES = new Set(['squashfs', 'fuse.snapfuse', 'iso9660', 'udf', 'overlay', 'tmpfs', 'devtmpfs', 'ramfs']);
+const IGNORED_MOUNT_PREFIXES = ['/snap/', '/usr/lib/wsl/', '/mnt/wslg', '/var/lib/docker/', '/run/', '/dev/', '/sys/', '/proc/'];
+
+/** Whether a mount is a real disk worth showing. Exported for tests. */
+export function isRelevantMount(fs: { type?: string | null; mount?: string | null; size?: number | null }): boolean {
+  if (!(fs.size && fs.size > 0)) return false;
+  if (IGNORED_FS_TYPES.has((fs.type ?? '').toLowerCase())) return false;
+  const mount = fs.mount ?? '';
+  return !IGNORED_MOUNT_PREFIXES.some(prefix => mount.startsWith(prefix));
+}
+
 export async function fetchDiskMetrics(): Promise<DiskMetrics> {
   const now = Date.now();
 
@@ -128,9 +142,8 @@ export async function fetchDiskMetrics(): Promise<DiskMetrics> {
 
   const diskIo = IS_WINDOWS ? sampleWindowsDiskIo() : buildDiskIo(fsStats, disksIo);
 
-  // Filter out pseudo-filesystems (tmpfs, devfs, etc.) that have 0 total size.
   const mounts: DiskMount[] = fsSizes
-    .filter(fs => fs.size > 0)
+    .filter(isRelevantMount)
     .map(fs => ({
       fs:      fs.fs     ?? 'unknown',
       mount:   fs.mount  ?? '/',

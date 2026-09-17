@@ -37,11 +37,12 @@ mw          # terminal dashboard
 - **System** — per-core load, disks, network interfaces, top processes
 - **Always on** — `mw daemon start --web` keeps the dashboard up with the daemon; history and events survive restarts
 - **Light and dark** — follows your system theme; works on mobile screens too
-- **Private by default** — listens on `127.0.0.1` only, with a private link; reach it on a server through an SSH tunnel
+- **Remote access & many servers** — sign in over HTTPS with admin or read-only accounts, open any server's terminal dashboard from your computer, and watch all your servers from one page
 
 | | PM2 on its own | PM2 + MetWatch |
 |---|---|---|
-| Web dashboard | PM2 Plus: hosted service, account and `pm2 link` | `mw web`: local, free, no account |
+| Web dashboard | PM2 Plus: hosted service, account and `pm2 link` | `mw web`: self-hosted and free, local or remote with sign-in |
+| Several servers | PM2 Plus | `mw remote add` + Servers page and `mw remote open` |
 | Terminal dashboard | `pm2 monit` | Full system + processes dashboard with charts and a details view |
 | CPU / memory history | PM2 Plus | 24h per process, in both dashboards and `mw history` |
 | Crash & memory alerts | PM2 Plus | Slack, Discord, Telegram or JSON webhooks from your machine |
@@ -161,9 +162,21 @@ mw start server.ts --name api --detach      # your apps, in the background daemo
 mw save                                     # remember them
 mw startup --web                            # start the daemon (and web dashboard) at boot/sign-in
 mw web                                      # get the dashboard link any time
+```
 
-# From your computer, open the dashboard of a remote server privately:
-ssh -N -L 9615:127.0.0.1:9615 you@server    # then open the link printed by `mw web` on the server
+### Watch your servers from your computer
+
+```bash
+# on each server
+mw user add ana --role admin                # asks for a password
+mw daemon start --web --remote              # HTTPS on port 9615, sign-in required
+mw web cert                                 # certificate fingerprint to compare below
+
+# on your computer
+mw remote add prod prod.example.com         # sign in once; checks and pins the certificate
+mw remote list                              # CPU, memory, disk, processes and alerts of every server
+mw remote open prod                         # the terminal dashboard of prod
+mw web                                      # Servers page: all of them, and each one's full dashboard
 ```
 
 ---
@@ -205,6 +218,34 @@ mw web --no-open             # prints the link
 ssh -N -L 9615:127.0.0.1:9615 you@server
 # open the printed link in your browser (use your local port if you picked another)
 ```
+
+### Remote access — `mw user`, `mw remote`
+
+Run the web dashboard for the network with `--remote` (or `"web": { "remote": true }`). It then:
+
+- **listens on all interfaces** (`--listen <ip>` to choose one) **over HTTPS**. Without a certificate configured MetWatch creates a self-signed one (`mw web cert` shows its fingerprint; `--regenerate` replaces it). Use your own with `"web": { "tls": { "cert": "…", "key": "…" } }`, or put a reverse proxy with Let's Encrypt in front (`"https": false`, `"listen": "127.0.0.1"`, `"trustProxy": true`).
+- **asks for a username and password**. Accounts live on the server: **admins** can restart, stop, start processes and change alerts; **viewers** can look at everything but change nothing — the server enforces it, not just the interface.
+- **throttles sign-in**: five failed attempts lock that address and that username for 15 minutes.
+- **audits**: sign-ins (and failures), tokens created and every change go to `audit.log` in the data directory.
+
+```bash
+mw user add ana --role admin      # the first user is an admin
+mw user add equipo --role viewer
+mw user list | passwd <name> | role <name> viewer | remove <name>
+mw token create --user ci --name deploy --role viewer   # API token for scripts (shown once)
+mw token list | revoke <id>
+```
+
+**From other computers** — `mw remote add <name> <address>` signs in once and keeps a token for that computer (private file in the data directory). For a self-signed certificate it shows the SHA-256 fingerprint to compare with `mw web cert` on the server and then trusts only that certificate, like SSH does with host keys; use `--fingerprint <sha256>` in scripts.
+
+| Command | What it does |
+|---|---|
+| `mw remote add <name> <address> [--user] [--viewer]` | Save a server (`server`, `server:9615` or `https://…`) |
+| `mw remote list [--json]` | Every saved server: online, CPU, memory, disk, processes, alerts |
+| `mw remote open <name>` | The terminal dashboard of that server (also `mw --remote <name>` / `mw monitor --remote`) |
+| `mw remote remove <name>` | Forget it and revoke its token on the server |
+
+**All servers in one page** — `mw web` on your computer adds a **Servers** page with the health of every saved server and a switcher in the sidebar: pick a server and the whole dashboard (overview, processes, logs, events, system, alerts) shows that server, with your role there. Your computer relays those requests with the saved tokens, so you sign in to each server only once. The Servers page exists only in your own local dashboard, never in a remote one.
 
 ### `mw start <file>`
 
@@ -413,9 +454,14 @@ MetWatch reads `metwatch.config.json` from the current working directory at star
 | `web.enabled` | `boolean` | `false` | Serve the web dashboard from the daemon (like `mw daemon start --web`) |
 | `web.port` | `number` | `9615` | Port of the daemon's web dashboard on 127.0.0.1 |
 | `web.allowExec` | `boolean` | `false` | Allow starting new commands from the daemon's web dashboard |
+| `web.remote` | `boolean` | `false` | Remote access: sign-in, HTTPS, network listening |
+| `web.listen` | `string` | `"0.0.0.0"` | Address to listen on for remote access |
+| `web.https` | `boolean` | `true` | Serve HTTPS; turn off only behind a reverse proxy on the same machine |
+| `web.tls` | `object` | `null` | `{ "cert": "path", "key": "path" }`; `null` uses a self-signed certificate |
+| `web.trustProxy` | `boolean` | `false` | Trust `X-Forwarded-For` / `X-Forwarded-Proto` from your reverse proxy |
 | `panels` | `object` | all `true` | Initial panel visibility, e.g. `{ "disk": false }` |
 
-**Data directory** — history, events and saved processes live in `%LOCALAPPDATA%\metwatch` (Windows), `~/Library/Application Support/metwatch` (macOS) or `~/.local/state/metwatch` (Linux). Set `METWATCH_HOME` to use another folder.
+**Data directory** — history, events, saved processes, accounts, saved servers, the self-signed certificate and the audit log live in `%LOCALAPPDATA%\metwatch` (Windows), `~/Library/Application Support/metwatch` (macOS) or `~/.local/state/metwatch` (Linux). Set `METWATCH_HOME` to use another folder.
 
 ---
 

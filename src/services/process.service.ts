@@ -244,8 +244,9 @@ async function fetchProcessListSi(limit: number, pinned: ReadonlySet<number>): P
     name:          p.name    || 'unknown',
     command:       p.command || p.name || '',
     cpu:           round1(p.cpu ?? 0),
-    memory:        p.memRss  ?? 0,
-    memoryPercent: memoryPercent(p.memRss ?? 0, totalMem),
+    // systeminformation reports RSS in KB.
+    memory:        (p.memRss ?? 0) * 1024,
+    memoryPercent: memoryPercent((p.memRss ?? 0) * 1024, totalMem),
     status:    mapStatus(p.state ?? ''),
     startedAt: p.started
       ? (typeof p.started === 'number' ? p.started : Date.parse(p.started as string) || null)

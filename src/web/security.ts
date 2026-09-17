@@ -54,13 +54,14 @@ export function hasSession(req: Request, token: string): boolean {
   return c !== null && safeEqual(c, token);
 }
 
-export function securityHeaders(req: Request): Record<string, string> {
-  // Only called after allowedHost(), so the value is a plain loopback host[:port].
-  const host = req.headers.get('host') ?? '127.0.0.1';
+export function securityHeaders(req: Request, wsScheme: 'ws' | 'wss' = 'ws'): Record<string, string> {
+  // Local mode checks the Host first; remote mode serves any Host, so keep only
+  // characters valid in a host[:port] before putting it in the policy.
+  const host = (req.headers.get('host') ?? '127.0.0.1').replace(/[^A-Za-z0-9.:\[\]-]/g, '');
   return {
     'content-security-policy':
       `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; ` +
-      `connect-src 'self' ws://${host}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+      `connect-src 'self' ${wsScheme}://${host}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     'x-frame-options': 'DENY',

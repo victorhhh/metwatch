@@ -2,19 +2,21 @@
 // REST helpers (same-origin, session cookie).
 // ---------------------------------------------------------------------------
 
+import { serverPath } from './context.ts';
 import type {
-  ActionResult, AlertTestResult, AlertsConfig, ConfiguredProcess, HistoryPoint, LogLine, MonitorEvent, ProcessAction,
+  ActionResult, AlertTestResult, AlertsConfig, ConfiguredProcess, HistoryPoint, LogLine, MonitorEvent, ProcessAction, ServerEntry, ServerSummary,
 } from '../../protocol.ts';
 
 const READ_TIMEOUT_MS = 10_000;
 const WRITE_TIMEOUT_MS = 20_000;
 
 /** fetch with a deadline, so a stalled connection never leaves the UI waiting forever. */
-async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs: number, local = false): Promise<Response> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    return await fetch(path, { ...init, credentials: 'same-origin', signal: ctl.signal });
+    // Requests go to the server being shown, unless they concern this computer's own dashboard.
+    return await fetch(local ? path : serverPath(path), { ...init, credentials: 'same-origin', signal: ctl.signal });
   } catch (err) {
     if (ctl.signal.aborted) throw new Error('MetWatch did not answer in time. Check your connection and try again.');
     throw err;
@@ -106,4 +108,18 @@ export interface NewProcess {
   cwd?: string;
   env?: Record<string, string>;
   autoRestart: boolean;
+}
+
+/** Servers saved with `mw remote add` on this computer, with their status. */
+export async function fetchServers(): Promise<{ servers: ServerEntry[]; central: boolean }> {
+  const res = await fetchWithTimeout('/api/servers', { headers: { accept: 'application/json' } }, 20_000, true);
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json() as Promise<{ servers: ServerEntry[]; central: boolean }>;
+}
+
+/** This computer's own summary. */
+export async function fetchLocalSummary(): Promise<ServerSummary> {
+  const res = await fetchWithTimeout('/api/summary', { headers: { accept: 'application/json' } }, 15_000, true);
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json() as Promise<ServerSummary>;
 }

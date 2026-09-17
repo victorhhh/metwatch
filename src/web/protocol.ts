@@ -65,6 +65,41 @@ export type ServerMessage =
   | { type: 'event'; event: MonitorEvent }
   | { type: 'connection'; status: 'connected' | 'lost' };
 
+/** Compact health of one server, for dashboards that watch several. */
+export interface ServerSummary {
+  hostname: string;
+  platform: string;
+  version:  string;
+  uptimeSec: number;
+  /** Percentages; null until the first sample after a quiet period. */
+  cpu:    number | null;
+  memory: number | null;
+  /** Fullest disk */
+  disk:   number | null;
+  processes: { total: number; running: number; stopped: number; crashed: number; restarting: number };
+  alertsLastHour: number;
+  at: number;
+}
+
+/** The signed-in account (remote access) or the local owner. */
+export interface Me {
+  user: string;
+  role: 'admin' | 'viewer';
+  via: 'session' | 'token' | 'local';
+  remote: boolean;
+}
+
+/** A server saved with `mw remote add`, as the central dashboard lists it. */
+export interface ServerEntry {
+  name: string;
+  url: string;
+  user: string;
+  role: 'admin' | 'viewer';
+  online: boolean;
+  summary: ServerSummary | null;
+  error: string | null;
+}
+
 export type ProcessAction = 'restart' | 'stop' | 'reload';
 
 export interface ActionResult {

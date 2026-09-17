@@ -41,6 +41,8 @@ export interface InstanceInfo {
   startedAt: number;
   /** Port of the web dashboard served by this instance (daemon --web), if any. */
   webPort?:  number | null;
+  /** True when that dashboard accepts remote sign-ins. */
+  webRemote?: boolean;
 }
 
 import type { AlertTestResult, ConfiguredProcess } from '../types/monitor.types.ts';
@@ -102,7 +104,8 @@ export type IpcResponse =
   | { type: 'alerts'; alerts: AlertsConfig; configFile: string }
   | { type: 'alertTest'; results: AlertTestResult[] }
   | { type: 'configured'; processes: ConfiguredProcess[] }
-  | { type: 'webLink'; url: string | null };
+  /** Remote dashboards: `urls` per interface and the TLS fingerprint; no token. */
+  | { type: 'webLink'; url: string | null; urls?: string[]; remote?: boolean; fingerprint?: string | null };
 
 export function safeUserName(): string {
   let name = '';

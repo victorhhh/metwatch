@@ -46,8 +46,8 @@ export interface RequestHandlerDeps {
     configDir:  string;
     /** Processes from the config and `mw save`, whether loaded or not. */
     configured: () => ManagedProcessDef[];
-    /** Link to the web dashboard this instance serves, with its session token. */
-    webLink:    () => string | null;
+    /** The web dashboard this instance serves: local link with its token, or remote addresses. */
+    webLink:    () => { url: string; urls: string[]; remote: boolean; fingerprint: string | null } | null;
   };
 }
 
@@ -217,7 +217,11 @@ export function createRequestHandler(deps: RequestHandlerDeps): (req: IpcRequest
       }
 
       case 'webLink':
-        return reply(deps.host ? { type: 'webLink', url: deps.host.webLink() } : { type: 'error', message: needsInstance });
+        if (!deps.host) return reply({ type: 'error', message: needsInstance });
+        {
+          const link = deps.host.webLink();
+          return reply(link ? { type: 'webLink', ...link } : { type: 'webLink', url: null });
+        }
 
       case 'shutdown':
         if (!deps.onShutdown) return reply({ type: 'error', message: 'This instance can only be closed from its own terminal (press q).' });

@@ -8,6 +8,7 @@ import { runAction } from '../lib/api.ts';
 import { displayName } from '../lib/format.ts';
 import { IconReload, IconRestart, IconStop } from './icons.tsx';
 import { ConfirmDialog, useToast } from './ui.tsx';
+import { useLive } from '../lib/store.ts';
 
 const COPY: Record<ProcessAction, { title: string; verb: string; body: (p: WebProcess) => string }> = {
   restart: { title: 'Restart process', verb: 'Restart', body: p => `${displayName(p)} will be stopped and started again. Open connections will be dropped.` },
@@ -21,10 +22,11 @@ const COPY: Record<ProcessAction, { title: string; verb: string; body: (p: WebPr
   stop: { title: 'Stop process', verb: 'Stop', body: p => `${displayName(p)} will be stopped and won't restart automatically.` },
 };
 
-export function ProcessActions({ process: p, compact = false }: { process: WebProcess; compact?: boolean }): React.ReactElement {
+export function ProcessActions({ process: p, compact = false }: { process: WebProcess; compact?: boolean }): React.ReactElement | null {
   const [pending, setPending] = useState<ProcessAction | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const viewer = useLive(s => s.me?.role === 'viewer');
 
   const run = async (action: ProcessAction): Promise<void> => {
     setPending(null);
@@ -34,6 +36,8 @@ export function ProcessActions({ process: p, compact = false }: { process: WebPr
     toast(res.ok, res.message);
   };
 
+  // Viewers can't change anything (the server refuses it too).
+  if (viewer) return null;
   const canReload = p.source === 'pm2';
   const stopped = p.status === 'stopped';
   const size = compact ? 'btn sm' : 'btn';

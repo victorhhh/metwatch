@@ -62,6 +62,8 @@ export interface EventMap {
   'ui:view:toggled':   ProcessViewMode;
   'ui:panel:toggled':  { panel: PanelName; visible: boolean };
   'ui:quit':           undefined;
+  /** Short message for the dashboard footer (e.g. a remote action failed). */
+  'ui:notice':         { text: string; tone: 'info' | 'success' | 'error' };
 
   // Monitor (host): lifecycle events and alerts as recorded
   'monitor:event': MonitorEvent;

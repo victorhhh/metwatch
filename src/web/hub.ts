@@ -28,7 +28,7 @@ import type { AlertTestResult, ConfiguredProcess, InstanceInfo, IpcRequest, IpcR
 import type { AlertsConfig, ResolvedConfig } from '../types/config.types.ts';
 import type { ManagedProcess, ManagedProcessDef } from '../types/managed-process.types.ts';
 import type {
-  ActionResult, HistoryPoint, HostSummary, LogLine, MonitorEvent, ProcessAction, ServerMessage, SystemSample, SystemState, WebProcess,
+  ActionResult, HistoryPoint, HostSummary, LogLine, MonitorEvent, ProcessAction, ServerMessage, ServerSummary, SystemSample, SystemState, WebProcess,
 } from './protocol.ts';
 
 const SYSTEM_HISTORY = 900;       // ~30 min at 2s
@@ -36,6 +36,10 @@ const LOG_FLUSH_MS = 250;
 const RECONNECT_MS = 3_000;
 const INITIAL_LOGS = 1_000;
 const INITIAL_EVENTS = 200;
+/** How long a summary request keeps metrics sampling without a browser open. */
+const SUMMARY_WATCH_MS = 90_000;
+/** Longest a summary waits for the first reading after a quiet period. */
+const SUMMARY_FIRST_SAMPLE_MS = 6_000;
 
 export interface HubHandle {
   /** Called when a browser connects: full state to render immediately. */
@@ -46,6 +50,8 @@ export interface HubHandle {
   events: (opts: { limit: number; process?: string }) => Promise<MonitorEvent[]>;
   logs: (opts: { name: string; lines: number; grep?: string }) => Promise<LogLine[]>;
   act: (action: ProcessAction, name: string) => Promise<ActionResult>;
+  /** Compact health; keeps metrics sampling for a while so periodic polls get fresh numbers. */
+  summary: () => Promise<ServerSummary>;
   configured: () => Promise<ConfiguredProcess[]>;
   startConfigured: (name: string) => Promise<ActionResult>;
   /** Start a new process from a definition (the server only allows it with --allow-exec). */
@@ -155,7 +161,8 @@ export async function createHub(opts: {
   };
 
   // ── Local polling (only while someone is watching) ────────────────────────
-  const watching = (): boolean => clients > 0;
+  let summaryAt = 0;
+  const watching = (): boolean => clients > 0 || Date.now() - summaryAt < SUMMARY_WATCH_MS;
   const metrics = createMetricsManager({ intervalMs: config.refreshInterval, isVisible: watching });
   const processes = createProcessManager(
     config,
@@ -181,8 +188,19 @@ export async function createHub(opts: {
     return { cpu: getCpuMetrics(), memory: getMemoryMetrics(), disk: getDiskMetrics(), network: getNetworkMetrics() };
   }
 
+  /**
+   * Busiest by CPU plus the largest by memory, so both sort orders make sense
+   * on the client, plus every managed process so clients can match them.
+   */
   function topProcesses() {
-    return [...getProcesses()].sort((a, b) => b.cpu - a.cpu).slice(0, 100);
+    const all = getProcesses();
+    const managedPids = new Set(managed().flatMap(p => p.pids && p.pids.length > 0 ? p.pids : p.pid !== null ? [p.pid] : []));
+    const byCpu = [...all].sort((a, b) => b.cpu - a.cpu).slice(0, 100);
+    const seen = new Set(byCpu.map(p => p.pid));
+    const extra = [...all]
+      .sort((a, b) => b.memory - a.memory)
+      .filter((p, i) => !seen.has(p.pid) && (i < 50 || managedPids.has(p.pid)));
+    return [...byCpu, ...extra];
   }
 
   // ── Bus → browsers ────────────────────────────────────────────────────────
@@ -291,6 +309,34 @@ export async function createHub(opts: {
       return out;
     },
     act: (action, name) => toResult(() => one(reachable(), { type: action, name })),
+    async summary() {
+      summaryAt = Date.now();
+      if (!getCpuMetrics() || !getMemoryMetrics()) {
+        // Sampling was idle: wait briefly for the first reading instead of answering blanks.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, SUMMARY_FIRST_SAMPLE_MS);
+          const off = bus.on('metrics:cpu:updated', () => { if (getMemoryMetrics()) done(); });
+          function done(): void { clearTimeout(timer); off(); resolve(); }
+        });
+      }
+      const list = managed();
+      const count = (status: ManagedProcess['status']): number => list.filter(p => p.status === status).length;
+      const disk = getDiskMetrics();
+      const hourAgo = Date.now() - 3_600_000;
+      const recent = backend ? await events({ limit: 500 }).catch(() => []) : [];
+      return {
+        hostname: os.hostname(),
+        platform: ({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as Partial<Record<NodeJS.Platform, string>>)[process.platform] ?? process.platform,
+        version: opts.version,
+        uptimeSec: Math.round(os.uptime()),
+        cpu: getCpuMetrics()?.usage ?? null,
+        memory: getMemoryMetrics()?.percent ?? null,
+        disk: disk && disk.mounts.length > 0 ? Math.max(...disk.mounts.map(m => m.percent)) : null,
+        processes: { total: list.length, running: count('running'), stopped: count('stopped'), crashed: count('crashed'), restarting: count('restarting') },
+        alertsLastHour: recent.filter(e => e.kind === 'alert' && e.at >= hourAgo).length,
+        at: Date.now(),
+      };
+    },
     async configured() {
       const res = await one(reachable(), { type: 'configured' });
       return res.type === 'configured' ? res.processes : [];

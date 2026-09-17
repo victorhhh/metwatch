@@ -49,7 +49,12 @@ function clearTerminal(): void {
 
 // ── Main ────────────────────────────────────────────────────────────────────
 
-export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
+export interface MainOptions {
+  /** Show a saved remote server (mw remote open <name>) instead of this machine. */
+  remote?: string;
+}
+
+export async function main(extraDefs: ManagedProcessDef[] = [], opts: MainOptions = {}): Promise<void> {
   const { config, warnings } = loadConfig();
   for (const w of warnings) {
     process.stderr.write(`[MetWatch] config: ${w}\n`);
@@ -66,11 +71,28 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
     logs:      config.panels.logs      !== false,
   };
 
-  // ── Host: attach to a daemon, or own the managed processes ────────────────
-  const running = await getInstanceInfo();
+  // ── Host: a remote server, a local daemon, or own the managed processes ───
   let source: { launcher: LauncherHandle; logManager: LogManagerHandle; close: () => void };
+  let remoteHost: { hostname: string; platform: string; bootTime: number; remote: string } | null = null;
+  const running = opts.remote ? null : await getInstanceInfo();
 
-  if (running?.mode === 'daemon') {
+  if (opts.remote) {
+    const { findRemote } = await import('./src/remote/client.ts');
+    const { connectRemoteDashboard } = await import('./src/remote/tui-source.ts');
+    const saved = findRemote(opts.remote);
+    if (!saved) {
+      process.stderr.write(`[MetWatch] No saved server named "${opts.remote}". Add it with: mw remote add ${opts.remote} https://<server>:9615\n`);
+      process.exit(1);
+    }
+    try {
+      const remote = await connectRemoteDashboard(saved, { scrollback: config.logScrollback });
+      source = { launcher: remote.launcher, logManager: remote.logManager, close: remote.close };
+      remoteHost = { hostname: remote.host.hostname, platform: remote.host.platform, bootTime: remote.host.bootTime, remote: saved.name };
+    } catch (err) {
+      process.stderr.write(`[MetWatch] ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+  } else if (running?.mode === 'daemon') {
     for (const def of extraDefs) {
       try {
         await requestOne({ type: 'start', def });
@@ -100,8 +122,11 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
     () => new Set(launcher.getAll().flatMap(p => (p.pids && p.pids.length > 0 ? p.pids : p.pid !== null ? [p.pid] : []))),
   );
 
-  metricsManager.start();
-  processManager.start();
+  // A remote server collects its own metrics; polling here would mix in this machine's.
+  if (!opts.remote) {
+    metricsManager.start();
+    processManager.start();
+  }
 
   // ── Error handling ────────────────────────────────────────────────────────
 
@@ -134,7 +159,7 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
   // ── Render ────────────────────────────────────────────────────────────────
 
   const PLATFORM_NAMES: Partial<Record<NodeJS.Platform, string>> = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
-  const host = {
+  const host = remoteHost ?? {
     hostname: os.hostname(),
     platform: PLATFORM_NAMES[process.platform] ?? process.platform,
     bootTime: Date.now() - os.uptime() * 1000,

@@ -113,11 +113,16 @@ describe('saved processes', () => {
 
 describe('config: web section', () => {
   test('defaults, valid values and warnings', () => {
-    expect(resolveConfig({}).config.web).toEqual({ enabled: false, port: 9615, allowExec: false });
-    expect(resolveConfig({ web: { enabled: true, port: 8080 } }).config.web).toEqual({ enabled: true, port: 8080, allowExec: false });
-    const bad = resolveConfig({ web: { enabled: 'yes', port: 70000 } });
-    expect(bad.config.web).toEqual({ enabled: false, port: 9615, allowExec: false });
-    expect(bad.warnings).toHaveLength(2);
+    const defaults = { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, trustProxy: false };
+    expect(resolveConfig({}).config.web).toEqual(defaults);
+    expect(resolveConfig({ web: { enabled: true, port: 8080 } }).config.web).toEqual({ ...defaults, enabled: true, port: 8080 });
+    const bad = resolveConfig({ web: { enabled: 'yes', port: 70000, listen: 'myhost', tls: { cert: 1 } } });
+    expect(bad.config.web).toEqual(defaults);
+    expect(bad.warnings).toHaveLength(4);
+    const remote = resolveConfig({ web: { remote: true, listen: '192.168.1.10', tls: { cert: 'c.pem', key: 'k.pem' }, trustProxy: true } });
+    expect(remote.warnings).toEqual([]);
+    expect(remote.config.web).toMatchObject({ remote: true, listen: '192.168.1.10', trustProxy: true });
+    expect(remote.config.web.tls?.cert).toEndWith('c.pem');
   });
 
   test('saving alerts keeps other keys and refuses broken files', () => {
@@ -168,7 +173,7 @@ describe('host requests for the web dashboard', () => {
     managed: { getAll: () => [] }, alerts: resolveConfig({}).config.alerts, hostname: 'box', sampleMs: 3_600_000,
     send: async () => undefined,
   });
-  let link: string | null = null;
+  let link: { url: string; urls: string[]; remote: boolean; fingerprint: string | null } | null = null;
   const handle = createRequestHandler({
     registry: createRegistry(launcher, null),
     logManager: null,
@@ -221,7 +226,7 @@ describe('host requests for the web dashboard', () => {
 
   test('web link comes from the host', async () => {
     expect(await ask({ type: 'webLink' })).toEqual({ type: 'webLink', url: null });
-    link = 'http://127.0.0.1:9615/?token=abc';
-    expect(await ask({ type: 'webLink' })).toEqual({ type: 'webLink', url: link });
+    link = { url: 'http://127.0.0.1:9615/?token=abc', urls: [], remote: false, fingerprint: null };
+    expect(await ask({ type: 'webLink' })).toEqual({ type: 'webLink', ...link });
   });
 });

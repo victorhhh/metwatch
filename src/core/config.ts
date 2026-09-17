@@ -9,6 +9,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { writeFileAtomic } from '../utils/paths.ts';
 import { resolve } from 'path';
+import { isIP } from 'net';
 import {
   DEFAULT_CONFIG,
   MIN_REFRESH_INTERVAL_MS,
@@ -238,7 +239,20 @@ function parseWeb(v: unknown, warnings: string[]): WebConfig {
     warnings.push('web must be an object');
     return out;
   }
-  const { enabled, port, allowExec } = v;
+  const { enabled, port, allowExec, remote, listen, https, tls, trustProxy } = v;
+  for (const [name, value] of [['remote', remote], ['https', https], ['trustProxy', trustProxy]] as const) {
+    if (value === undefined) continue;
+    if (typeof value === 'boolean') out[name] = value;
+    else warnings.push(`web.${name} must be a boolean`);
+  }
+  if (listen !== undefined) {
+    if (typeof listen === 'string' && listen !== '' && isIP(listen) !== 0) out.listen = listen;
+    else warnings.push('web.listen must be an IP address, e.g. "0.0.0.0" or "192.168.1.10"');
+  }
+  if (tls !== undefined && tls !== null) {
+    if (isRecord(tls) && typeof tls['cert'] === 'string' && typeof tls['key'] === 'string') out.tls = { cert: resolve(tls['cert']), key: resolve(tls['key']) };
+    else warnings.push('web.tls must be null or { "cert": "path", "key": "path" }');
+  }
   if (enabled !== undefined) {
     if (typeof enabled === 'boolean') out.enabled = enabled;
     else warnings.push('web.enabled must be a boolean');

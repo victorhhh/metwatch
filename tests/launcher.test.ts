@@ -55,3 +55,28 @@ describe('exit codes', () => {
     }
   }, 15_000);
 });
+
+describe('spawn failures', () => {
+  test('a command that does not exist is a crash, not a process stuck running', async () => {
+    const { createLauncher } = await import('../src/core/launcher.ts');
+    const { bus } = await import('../src/core/event-bus.ts');
+    const events: string[] = [];
+    const lines: string[] = [];
+    const unsubs = [
+      bus.on('managed:crashed', ({ id, exitCode }) => events.push(`crashed:${id}:${exitCode}`)),
+      bus.on('log:line', ({ id, line }) => { if (id === 'ghost') lines.push(line); }),
+    ];
+    const launcher = createLauncher([{ name: 'ghost', command: 'metwatch-no-such-command-xyz', args: [], autoRestart: false }]);
+    try {
+      launcher.startAll();
+      const deadline = Date.now() + 10_000;
+      while (events.length < 1 && Date.now() < deadline) await Bun.sleep(50);
+      expect(events).toEqual(['crashed:ghost:null']);
+      expect(launcher.get('ghost')).toMatchObject({ status: 'crashed', pid: null });
+      expect(lines.some(l => l.startsWith('spawn error'))).toBe(true);
+    } finally {
+      launcher.stopAll();
+      for (const u of unsubs) u();
+    }
+  }, 15_000);
+});

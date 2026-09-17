@@ -14,10 +14,15 @@ export function isInteractive(): boolean {
 }
 
 export async function runMonitor(argv: string[] = []): Promise<void> {
-  const { values } = parseCommandArgs(argv, {}, HELP_MONITOR);
+  const { values } = parseCommandArgs(argv, { remote: { type: 'string' } }, HELP_MONITOR);
   if (values.help) {
     console.log(HELP_MONITOR);
     return;
+  }
+
+  if (values.remote && !isInteractive()) {
+    process.stderr.write('MetWatch: the remote dashboard needs an interactive terminal. In scripts use `mw remote list --json`.\n');
+    process.exit(1);
   }
 
   if (!isInteractive()) {
@@ -31,5 +36,5 @@ export async function runMonitor(argv: string[] = []): Promise<void> {
   }
 
   const { main } = await import('../../../index.ts');
-  await main([]);
+  await main([], values.remote ? { remote: values.remote } : {});
 }

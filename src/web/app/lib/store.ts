@@ -4,20 +4,23 @@
 // ---------------------------------------------------------------------------
 
 import { useRef, useSyncExternalStore } from 'react';
+import { currentServer, serverPath } from './context.ts';
 import type {
-  HostSummary, LogLine, MonitorEvent, ProcessInfo, RuntimeMetrics, ServerMessage, SystemSample, SystemState, WebProcess,
+  HostSummary, LogLine, Me, MonitorEvent, ProcessInfo, RuntimeMetrics, ServerMessage, SystemSample, SystemState, WebProcess,
 } from '../../protocol.ts';
 
 export const MAX_LOGS = 2_000;
 const MAX_EVENTS = 300;
 const MAX_LIVE_POINTS = 450;
 
-export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'locked' | 'instance-lost';
+/** locked: local dashboard without its link; login: remote dashboard, sign in required. */
+export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'locked' | 'login' | 'instance-lost';
 
 export interface UsagePoint { at: number; cpu: number | null; memory: number | null }
 
 export interface LiveState {
   status: ConnectionStatus;
+  me: Me | null;
   host: HostSummary | null;
   refreshMs: number;
   system: SystemState;
@@ -33,6 +36,7 @@ export interface LiveState {
 
 let state: LiveState = {
   status: 'connecting',
+  me: null,
   host: null,
   refreshMs: 2000,
   system: { cpu: null, memory: null, disk: null, network: null },
@@ -111,22 +115,88 @@ function apply(msg: ServerMessage): void {
 let socket: WebSocket | null = null;
 let retry = 0;
 
-async function isLocked(): Promise<boolean> {
+/** Why the socket closed: signed out / never signed in, or just unreachable. */
+async function authState(): Promise<'ok' | 'locked' | 'login'> {
   try {
-    const res = await fetch('/api/state', { credentials: 'same-origin' });
-    return res.status === 401 || res.status === 403;
+    const res = await fetch(serverPath('/api/me'), { credentials: 'same-origin', headers: { accept: 'application/json' } });
+    if (res.ok) {
+      set({ me: await res.json() as Me });
+      return 'ok';
+    }
+    if (res.status !== 401 && res.status !== 403) return 'ok';
+    const body = await res.json().catch(() => ({})) as { login?: boolean };
+    return body.login ? 'login' : 'locked';
   } catch {
-    return false;
+    return 'ok';
   }
+}
+
+export async function signIn(username: string, password: string): Promise<string | null> {
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const body = await res.json().catch(() => ({})) as { error?: string };
+    if (!res.ok) return body.error ?? `Sign-in failed (${res.status}).`;
+  } catch {
+    return 'MetWatch is not reachable.';
+  }
+  set({ status: 'connecting' });
+  await authState();
+  connect();
+  return null;
+}
+
+export async function signOut(): Promise<void> {
+  try {
+    await fetch('/api/logout', { method: 'POST', credentials: 'same-origin', headers: { accept: 'application/json' } });
+  } catch { /* the session expires anyway */ }
+  signedOut = true;
+  socket?.close();
+  set({ status: 'login', me: null, host: null });
+}
+
+let signedOut = false;
+
+const INITIAL: LiveState = { ...state };
+let connectedTo: string | null = currentServer();
+let switching = false;
+
+/** Show another server: drop what we have and connect to it. */
+function switchServer(next: string | null): void {
+  connectedTo = next;
+  switching = true;
+  socket?.close();
+  socket = null;
+  retry = 0;
+  set({ ...INITIAL, status: 'connecting' });
+  switching = false;
+  connect();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('hashchange', () => {
+    const next = currentServer();
+    if (next !== connectedTo) switchServer(next);
+  });
 }
 
 export function connect(): void {
   if (socket) return;
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+  const target = connectedTo;
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${serverPath('/ws', target)}`;
   const ws = new WebSocket(url);
   socket = ws;
-  ws.onopen = () => { retry = 0; };
+  signedOut = false;
+  ws.onopen = () => {
+    retry = 0;
+    void authState();
+  };
   ws.onmessage = (e) => {
+    if (target !== connectedTo) return;
     try {
       apply(JSON.parse(String(e.data)) as ServerMessage);
     } catch {
@@ -134,10 +204,14 @@ export function connect(): void {
     }
   };
   ws.onclose = () => {
+    // A socket for a server we switched away from: ignore.
+    if (switching || target !== connectedTo) return;
     socket = null;
     void (async () => {
-      if (await isLocked()) {
-        set({ status: 'locked' });
+      if (signedOut) return;
+      const auth = await authState();
+      if (auth !== 'ok') {
+        set({ status: auth });
         return;
       }
       set({ status: state.host ? 'reconnecting' : 'connecting' });

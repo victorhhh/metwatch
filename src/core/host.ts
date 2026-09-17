@@ -41,6 +41,14 @@ export interface HostOptions {
   store?: MonitorStore | null;
 }
 
+export interface WebInfo {
+  url: string;
+  urls: string[];
+  port: number;
+  remote: boolean;
+  fingerprint: string | null;
+}
+
 export interface HostHandle {
   /** MetWatch processes + PM2 apps */
   launcher:       RegistryHandle;
@@ -55,7 +63,7 @@ export interface HostHandle {
    */
   request:        (req: IpcRequest) => Promise<IpcResponse[]>;
   /** Publish the web dashboard served by this host (shown by `mw web` and `mw daemon status`). */
-  setWeb:         (web: { url: string; port: number } | null) => void;
+  setWeb:         (web: WebInfo | null) => void;
   /** Stop IPC, monitoring and MetWatch's own processes (never PM2 apps). */
   stop:           () => void;
 }
@@ -98,7 +106,7 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
   // Connects if a PM2 daemon is reachable, otherwise keeps retrying quietly.
   await pm2?.start();
 
-  let web: { url: string; port: number } | null = null;
+  let web: WebInfo | null = null;
   const configDir = process.cwd();
   const deps: RequestHandlerDeps = {
     registry,
@@ -113,12 +121,13 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
       cwd: process.cwd(),
       startedAt,
       webPort: web?.port ?? null,
+      webRemote: web?.remote ?? false,
     }),
     snapshot: (top) => collectSnapshot({ top, managed: registry.getAll() }),
     host: {
       configDir,
       configured: () => mergeDefs(opts.defs, opts.known ?? []),
-      webLink: () => web?.url ?? null,
+      webLink: () => (web ? { url: web.url, urls: web.urls, remote: web.remote, fingerprint: web.fingerprint } : null),
     },
   };
   const ipc = await startIpcServer({ ...deps, endpoint: opts.endpoint });

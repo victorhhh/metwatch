@@ -52,10 +52,24 @@ export interface IntegrationsConfig {
 export interface WebConfig {
   /** Serve the web dashboard from the daemon (same as `mw daemon start --web`). Default: false */
   enabled: boolean;
-  /** Port on 127.0.0.1. Default: 9615 */
+  /** Port. Default: 9615 */
   port: number;
   /** Allow starting new commands from the dashboard. Default: false */
   allowExec: boolean;
+  /**
+   * Remote access: listen on the network, require a login (users and tokens
+   * with admin / viewer roles, `mw user add`) and serve HTTPS. Default: false
+   * (local only, 127.0.0.1 with a private link).
+   */
+  remote: boolean;
+  /** Address to listen on when remote. Default: 0.0.0.0 (all interfaces) */
+  listen: string;
+  /** Serve HTTPS when remote. Only turn off behind a reverse proxy on this machine. Default: true */
+  https: boolean;
+  /** Certificate files; null uses a self-signed certificate created by MetWatch. */
+  tls: { cert: string; key: string } | null;
+  /** Trust X-Forwarded-For / X-Forwarded-Proto from a reverse proxy. Default: false */
+  trustProxy: boolean;
 }
 
 export interface MetWatchConfig {
@@ -126,5 +140,5 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
     cooldownSec: 300,
   },
   integrations: { pm2: true },
-  web: { enabled: false, port: 9615, allowExec: false },
+  web: { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, trustProxy: false },
 };

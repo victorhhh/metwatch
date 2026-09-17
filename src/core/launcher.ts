@@ -169,12 +169,34 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
 
     // ── Exit handler ───────────────────────────────────────────────────
 
+    // 'error' (spawn failure) and 'exit' can both arrive for one child; handle
+    // whichever comes first, once.
+    let settled = false;
+
     child.on('error', (err) => {
-      // Spawn failure (e.g. command not found). 'exit' may not follow.
       bus.emit('log:line', { id: state.name, stream: 'stderr', line: `spawn error: ${err.message}`, timestamp: Date.now() });
+      // Only a failure to start (e.g. command not found) ends the run here;
+      // errors of a running child are followed by 'exit'.
+      if (child.pid !== undefined || settled) return;
+      settled = true;
+      entry.child    = null;
+      entry.runStart = null;
+      state.pid      = null;
+      state.exitCode = null;
+      if (entry.intentional) {
+        state.status = 'stopped';
+        bus.emit('managed:stopped', { id: state.name });
+        return;
+      }
+      state.status = 'crashed';
+      state.restarts++;
+      bus.emit('managed:crashed', { id: state.name, exitCode: null, restarts: state.restarts });
+      if (state.autoRestart) scheduleRestart(entry, 0);
     });
 
     child.on('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
       stdoutLines.flush();
       stderrLines.flush();
       const exitCode = code ?? (signal ? 1 : 0);

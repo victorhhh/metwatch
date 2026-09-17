@@ -28,6 +28,8 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
     web:       { type: 'boolean' },
     port:      { type: 'string' },
     resurrect: { type: 'boolean' },
+    remote:    { type: 'boolean' },
+    listen:    { type: 'string' },
   }, HELP_DAEMON);
   if (values.help) return void console.log(HELP_DAEMON);
 
@@ -53,11 +55,16 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
           ...(values.web ? { web: true } : {}),
           ...(port !== undefined ? { webPort: port } : {}),
           ...(values.resurrect ? { resurrect: true } : {}),
+          ...(values.remote ? { remote: true } : {}),
+          ...(values.listen ? { listen: values.listen } : {}),
         });
         const withWeb = await waitForWeb(info, values.web === true);
         if (json) return printJson({ running: true, started: true, instance: withWeb, log: daemonLogPath() });
         console.log(`[MetWatch] Daemon started (pid ${info.pid}) in ${info.cwd}`);
-        if (withWeb.webPort) console.log(`[MetWatch] Web dashboard on 127.0.0.1:${withWeb.webPort} — open it with \`mw web\``);
+        if (withWeb.webPort) console.log(withWeb.webRemote
+          ? `[MetWatch] Web dashboard for remote sign-in on port ${withWeb.webPort} — addresses with \`mw web\``
+          : `[MetWatch] Web dashboard on 127.0.0.1:${withWeb.webPort} — open it with \`mw web\``);
+        else if (values.web) console.log(`[MetWatch] The web dashboard did not start; see ${daemonLogPath()}`);
         console.log(`[MetWatch] Log: ${daemonLogPath()}`);
       } catch (err) {
         fail(err instanceof Error ? err.message : String(err), { json });
@@ -90,7 +97,9 @@ export async function runDaemonCommand(argv: string[]): Promise<void> {
         return;
       }
       console.log(`[MetWatch] ${running.mode} running · pid ${running.pid} · v${running.version} · up ${formatSeconds((Date.now() - running.startedAt) / 1000)} · cwd ${running.cwd}`);
-      if (running.webPort) console.log(`[MetWatch] Web dashboard on 127.0.0.1:${running.webPort} — open it with \`mw web\``);
+      if (running.webPort) console.log(running.webRemote
+        ? `[MetWatch] Web dashboard for remote sign-in on port ${running.webPort} — addresses with \`mw web\``
+        : `[MetWatch] Web dashboard on 127.0.0.1:${running.webPort} — open it with \`mw web\``);
       return;
     }
 
