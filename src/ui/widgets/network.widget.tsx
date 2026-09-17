@@ -1,12 +1,12 @@
 // ---------------------------------------------------------------------------
 // Network Widget
 //
-//   ┌─ Network [n] ─────────────────────────────────── peak 1.2 MB/s ─┐
+//   ╭─ Network [n] ─────────────────────────────────── peak 1.2 MB/s ─╮
 //   │ ↓ RX   4.3 KB/s   │ ▁▂▅▇▅▂          ▂▃                          │
 //   │ ↑ TX  14.4 KB/s   │ ────────────────────────────────────────────│
 //   │                   │ ▀▀▔       ▀█▀                                │
 //   │ Wi-Fi  ↓4.3K ↑14K │                                              │
-//   └──────────────────────────────────────────────────────────────────┘
+//   ╰──────────────────────────────────────────────────────────────────╯
 //
 // One magnitude scale for both directions: download grows up, upload grows
 // down. Series colors come from theme SERIES (not status green/red); the
@@ -52,7 +52,8 @@ export const NetworkPanel = React.memo(function NetworkPanel({ width, height }: 
   if (metrics !== null) {
     // Interfaces worth showing: up, or currently carrying traffic.
     const active = metrics.interfaces.filter(i => i.operstate === 'up' || i.rxBytesPerSec + i.txBytesPerSec > 0);
-    const ifaceRows = Math.max(0, h - 3);
+    const tcpRow = metrics.tcp !== null && h >= 4;
+    const ifaceRows = Math.max(0, h - 3 - (tcpRow ? 1 : 0));
 
     const side = (
       <Box flexDirection="column" width={SIDE_W} flexShrink={0}>
@@ -64,6 +65,13 @@ export const NetworkPanel = React.memo(function NetworkPanel({ width, height }: 
           <Text color={SERIES.tx} bold>↑ </Text><Text color={MUTED}>TX </Text>
           <Text bold>{formatRate(metrics.totalTxBytesPerSec).padStart(12)}</Text>
         </Text>
+        {tcpRow && metrics.tcp && (
+          <Text wrap="truncate">
+            <Text color={MUTED}>TCP </Text>
+            <Text bold>{metrics.tcp.established}</Text><Text color={MUTED}> est · </Text>
+            <Text bold>{metrics.tcp.listening}</Text><Text color={MUTED}> listen</Text>
+          </Text>
+        )}
         {ifaceRows > 0 && <Text> </Text>}
         {active.slice(0, ifaceRows).map(i => (
           <Text key={i.iface} wrap="truncate">

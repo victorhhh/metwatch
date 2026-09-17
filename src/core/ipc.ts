@@ -1,34 +1,90 @@
 // ---------------------------------------------------------------------------
 // IPC protocol
 //
-// Shared by the TUI (server, ipc-server.ts) and the out-of-process CLI
-// commands `mw list | logs | stop` (client, cli/ipc-client.ts).
+// Shared by the instance that owns managed processes (server, ipc-server.ts:
+// the TUI or the headless daemon) and its clients (ipc-client.ts: CLI
+// commands, the TUI attached to a daemon, and the MCP server).
 //
 // Transport: a per-user local endpoint
 //   Windows      → named pipe  \\.\pipe\metwatch-<user>
 //   macOS/Linux  → unix socket <tmpdir>/metwatch-<user>.sock (mode 0600)
-// Framing: newline-delimited JSON, one message per line.
+// Framing: newline-delimited JSON, one message per line, one request per
+// connection. Streaming requests (logs with follow, subscribe) stay open
+// until the client disconnects.
+//
+// Security: anyone who can connect can start commands as this user, so the
+// endpoint must stay private to the user (see ipc-server.ts).
 // ---------------------------------------------------------------------------
 
 import os from 'os';
 import { join } from 'path';
-import type { ManagedProcess } from '../types/managed-process.types.ts';
+import type { ManagedProcess, ManagedProcessDef } from '../types/managed-process.types.ts';
 import type { LogLine } from './log-manager.ts';
+import type { EventMap } from './event-bus.ts';
+import type { Snapshot } from './snapshot.ts';
+import type { HistoryPoint, MonitorEvent } from './monitor.ts';
+import { parseManagedProcessDef } from './config.ts';
+
+export const PROTOCOL_VERSION = 3;
+export const MAX_GREP_LENGTH = 200;
+export const MAX_SNAPSHOT_TOP = 100;
+export const MAX_HISTORY_MINUTES = 24 * 60;
+export const MAX_EVENTS_LIMIT = 500;
+
+export interface InstanceInfo {
+  mode:      'tui' | 'daemon';
+  pid:       number;
+  version:   string;
+  protocol:  number;
+  cwd:       string;
+  startedAt: number;
+}
+
+/** Bus events an instance forwards to `subscribe` clients. */
+export const FORWARDED_EVENTS = [
+  'managed:started',
+  'managed:stopped',
+  'managed:crashed',
+  'managed:restarted',
+  'log:line',
+  'metrics:runtime:updated',
+  'monitor:event',
+] as const satisfies ReadonlyArray<keyof EventMap>;
+
+export type ForwardedEventName = (typeof FORWARDED_EVENTS)[number];
+export type ForwardedEvent = { [K in ForwardedEventName]: { name: K; payload: EventMap[K] } }[ForwardedEventName];
 
 export type IpcRequest =
+  | { type: 'info' }
   | { type: 'list' }
-  | { type: 'logs'; name: string; lines: number; follow: boolean }
-  | { type: 'stop'; name: string };
+  /** `name: 'all'` merges every process. `since` is unix ms; `grep` a regex source. */
+  | { type: 'logs'; name: string; lines: number; follow: boolean; since?: number; grep?: string }
+  /** `all` = every MetWatch process; `pm2:all` = every PM2 app. */
+  | { type: 'stop'; name: string }
+  | { type: 'restart'; name: string }
+  /** Zero-downtime reload for PM2 cluster apps; restart otherwise. */
+  | { type: 'reload'; name: string }
+  | { type: 'start'; def: ManagedProcessDef }
+  | { type: 'history'; name: string; minutes: number }
+  | { type: 'events'; limit: number; since?: number; process?: string }
+  | { type: 'snapshot'; top: number }
+  | { type: 'subscribe' }
+  | { type: 'shutdown' };
 
 export type IpcResponse =
+  | { type: 'info'; info: InstanceInfo }
   | { type: 'list'; processes: ManagedProcess[] }
   | { type: 'log';  line: LogLine }
   /** Sent when a non-follow `logs` request has written all buffered lines. */
   | { type: 'end' }
-  | { type: 'ok';    message: string }
-  | { type: 'error'; message: string };
+  | { type: 'ok';    message: string; process?: ManagedProcess }
+  | { type: 'error'; message: string }
+  | { type: 'snapshot'; snapshot: Snapshot }
+  | { type: 'history'; name: string; points: HistoryPoint[] }
+  | { type: 'events'; events: MonitorEvent[] }
+  | { type: 'event'; event: ForwardedEvent };
 
-function safeUserName(): string {
+export function safeUserName(): string {
   let name = '';
   try {
     name = os.userInfo().username;
@@ -53,6 +109,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function nonEmptyString(v: unknown): v is string {
+  return typeof v === 'string' && v !== '';
+}
+
+function positiveInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1;
+}
+
 /** Validate an incoming request line. Returns null for anything malformed. */
 export function parseRequest(line: string): IpcRequest | null {
   let raw: unknown;
@@ -64,19 +128,58 @@ export function parseRequest(line: string): IpcRequest | null {
   if (!isRecord(raw)) return null;
 
   switch (raw['type']) {
-    case 'list':
-      return { type: 'list' };
+    case 'info':      return { type: 'info' };
+    case 'list':      return { type: 'list' };
+    case 'subscribe': return { type: 'subscribe' };
+    case 'shutdown':  return { type: 'shutdown' };
+
     case 'logs': {
-      const { name, lines, follow } = raw;
-      if (typeof name !== 'string' || name === '') return null;
-      if (typeof lines !== 'number' || !Number.isInteger(lines) || lines < 1) return null;
-      return { type: 'logs', name, lines, follow: follow === true };
+      const { name, lines, follow, since, grep } = raw;
+      if (!nonEmptyString(name) || !positiveInt(lines)) return null;
+      if (since !== undefined && !(typeof since === 'number' && Number.isFinite(since))) return null;
+      if (grep !== undefined && !(typeof grep === 'string' && grep.length <= MAX_GREP_LENGTH)) return null;
+      const req: IpcRequest = { type: 'logs', name, lines, follow: follow === true };
+      if (since !== undefined) req.since = since;
+      if (grep !== undefined && grep !== '') req.grep = grep;
+      return req;
     }
-    case 'stop': {
+
+    case 'stop':
+    case 'restart':
+    case 'reload': {
       const { name } = raw;
-      if (typeof name !== 'string' || name === '') return null;
-      return { type: 'stop', name };
+      if (!nonEmptyString(name)) return null;
+      return { type: raw['type'], name };
     }
+
+    case 'history': {
+      const { name, minutes } = raw;
+      if (!nonEmptyString(name) || !positiveInt(minutes) || minutes > MAX_HISTORY_MINUTES) return null;
+      return { type: 'history', name, minutes };
+    }
+
+    case 'events': {
+      const { limit, since, process: proc } = raw;
+      if (!positiveInt(limit) || limit > MAX_EVENTS_LIMIT) return null;
+      if (since !== undefined && !(typeof since === 'number' && Number.isFinite(since))) return null;
+      if (proc !== undefined && !nonEmptyString(proc)) return null;
+      const req: IpcRequest = { type: 'events', limit };
+      if (since !== undefined) req.since = since;
+      if (proc !== undefined) req.process = proc;
+      return req;
+    }
+
+    case 'start': {
+      const result = parseManagedProcessDef(raw['def'], 'def');
+      return 'def' in result ? { type: 'start', def: result.def } : null;
+    }
+
+    case 'snapshot': {
+      const { top } = raw;
+      if (!positiveInt(top) || top > MAX_SNAPSHOT_TOP) return null;
+      return { type: 'snapshot', top };
+    }
+
     default:
       return null;
   }
@@ -90,4 +193,11 @@ export function parseResponse(line: string): IpcResponse | null {
   } catch {
     return null;
   }
+}
+
+/** Compile a client-supplied grep pattern (case-insensitive). Throws on invalid regex. */
+export function compileGrep(pattern: string | undefined): RegExp | null {
+  if (pattern === undefined || pattern === '') return null;
+  if (pattern.length > MAX_GREP_LENGTH) throw new Error(`grep pattern longer than ${MAX_GREP_LENGTH} characters`);
+  return new RegExp(pattern, 'i');
 }

@@ -90,6 +90,12 @@ export interface LauncherHandle {
   getAll: () => ManagedProcess[];
   /** Get a single managed process state by id. */
   get: (id: string) => ManagedProcess | undefined;
+  /**
+   * Start a process at runtime. A new name is added; a stopped or crashed
+   * process with the same name is replaced by `def` and started again.
+   * Fails if a process with that name is currently running.
+   */
+  start: (def: ManagedProcessDef) => { ok: true; process: ManagedProcess } | { ok: false; error: string };
 }
 
 // ── Factory ────────────────────────────────────────────────────────────────
@@ -97,9 +103,8 @@ export interface LauncherHandle {
 export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
   const entries = new Map<string, ProcessEntry>();
 
-  // Build initial entries from defs
-  for (const def of defs) {
-    entries.set(def.name, {
+  function newEntry(def: ManagedProcessDef): ProcessEntry {
+    return {
       state: {
         ...def,
         pid: null,
@@ -113,7 +118,12 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       intentional: false,
       runStart: null,
       backoffAttempt: 0,
-    });
+    };
+  }
+
+  // Build initial entries from defs
+  for (const def of defs) {
+    entries.set(def.name, newEntry(def));
   }
 
   // Subscribe to bus requests so the TUI can trigger restart/stop
@@ -290,5 +300,17 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
     return entry ? { ...entry.state } : undefined;
   }
 
-  return { startAll, restart, stop, stopAll, getAll, get };
+  function start(def: ManagedProcessDef): { ok: true; process: ManagedProcess } | { ok: false; error: string } {
+    const existing = entries.get(def.name);
+    if (existing && (existing.child || existing.backoffTimer)) {
+      return { ok: false, error: `"${def.name}" is already ${existing.state.status}` };
+    }
+    const entry = newEntry(def);
+    if (existing) entry.state.restarts = existing.state.restarts;
+    entries.set(def.name, entry);
+    spawnProcess(entry);
+    return { ok: true, process: { ...entry.state } };
+  }
+
+  return { startAll, restart, stop, stopAll, getAll, get, start };
 }

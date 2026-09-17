@@ -1,39 +1,34 @@
 // ---------------------------------------------------------------------------
-// CLI command: stop
+// CLI commands: stop / restart / reload
 //
-// Gracefully stops a named managed process (or all of them) in a running
-// MetWatch instance, over IPC. The TUI keeps running; stopped processes are
-// not auto-restarted.
-//
-// Usage:
-//   mw stop <name|all>
+// Forwarded to the running instance, or handled locally for PM2 apps when no
+// instance runs. A stopped process is not auto-restarted. `reload` does a
+// zero-downtime rolling reload for PM2 cluster apps and a restart otherwise.
 // ---------------------------------------------------------------------------
 
-import { HELP_STOP } from '../help.ts';
-import { isNoInstanceError, sendIpcRequest } from '../ipc-client.ts';
+import { HELP_RELOAD, HELP_RESTART, HELP_STOP } from '../help.ts';
+import { EXIT_USAGE, fail, parseCommandArgs, printJson } from '../output.ts';
+import { requestOne } from '../../core/ipc-client.ts';
 
-export async function runStop(argv: string[]): Promise<void> {
-  const [target] = argv;
+async function runLifecycle(kind: 'stop' | 'restart' | 'reload', argv: string[]): Promise<void> {
+  const help = kind === 'stop' ? HELP_STOP : kind === 'restart' ? HELP_RESTART : HELP_RELOAD;
+  const { values, positionals } = parseCommandArgs(argv, { json: { type: 'boolean' } }, help);
+  if (values.help) return void console.log(help);
 
-  if (!target || target.startsWith('-')) {
-    console.error('Error: missing target name.\n');
-    console.log(HELP_STOP);
-    process.exit(1);
-  }
+  const json = values.json === true;
+  const [target] = positionals;
+  if (!target) fail('missing process name (or "all" / "pm2:all")', { json, code: EXIT_USAGE, help });
 
-  let failed = false;
   try {
-    await sendIpcRequest({ type: 'stop', name: target }, (msg) => {
-      if (msg.type === 'ok') {
-        console.log(`[MetWatch] ${msg.message}`);
-      } else if (msg.type === 'error') {
-        console.error(`Error: ${msg.message}`);
-        failed = true;
-      }
-    });
+    const res = await requestOne({ type: kind, name: target });
+    if (res.type !== 'ok') fail('unexpected reply from MetWatch', { json });
+    if (json) printJson({ ok: true, message: res.message, process: res.process ?? null });
+    else console.log(`[MetWatch] ${res.message}`);
   } catch (err) {
-    console.error(isNoInstanceError(err) ? err.message : `Error: ${String(err)}`);
-    process.exit(1);
+    fail(err instanceof Error ? err.message : String(err), { json });
   }
-  if (failed) process.exit(1);
 }
+
+export const runStop = (argv: string[]): Promise<void> => runLifecycle('stop', argv);
+export const runRestart = (argv: string[]): Promise<void> => runLifecycle('restart', argv);
+export const runReload = (argv: string[]): Promise<void> => runLifecycle('reload', argv);

@@ -1,19 +1,20 @@
 // ---------------------------------------------------------------------------
-// Bootstrap — MetWatch entry point
+// Bootstrap — MetWatch TUI entry point
 //
 // Initialization order:
 //   1. Load config
-//   2. Create launcher + log-manager + runtime-manager (if managed procs)
-//   3. Wire launcher → runtime-manager (register inspector URLs from stderr)
-//   4. Start metrics + process managers
-//   5. Launcher starts all managed processes
-//   6. Start IPC server (for `mw list | logs | stop` from other terminals)
-//   7. Render ink/React app
-//   8. Register signal handlers
+//   2. Get managed processes from a host:
+//        - a running daemon  → attach over IPC (connectRemoteHost); CLI-supplied
+//                              defs are sent to the daemon with `start`
+//        - otherwise         → become the host (createHost: launcher, logs,
+//                              runtime inspectors, IPC server)
+//   3. Start metrics + process polling for the dashboard
+//   4. Render ink/React app
+//   5. Register signal handlers
 //
 // Teardown (quit):
-//   1. Stop polling managers + runtime-manager + IPC server
-//   2. Stop all managed processes
+//   1. Stop polling managers
+//   2. Own host: stop IPC + managed processes. Attached: just disconnect.
 //   3. Unmount ink app
 //   4. process.exit(0)
 // ---------------------------------------------------------------------------
@@ -25,14 +26,15 @@ import React from 'react';
 import { loadConfig }            from './src/core/config.ts';
 import { createMetricsManager }  from './src/core/metrics-manager.ts';
 import { createProcessManager }  from './src/core/process-manager.ts';
-import { createLauncher }        from './src/core/launcher.ts';
-import { createLogManager }      from './src/core/log-manager.ts';
-import { createRuntimeManager, extractInspectorUrl } from './src/core/runtime-manager.ts';
-import { startIpcServer, type IpcServerHandle } from './src/core/ipc-server.ts';
-import { removeRuntimeMetrics }  from './src/core/state-manager.ts';
+import { createHost }            from './src/core/host.ts';
+import { connectRemoteHost }     from './src/core/remote-host.ts';
+import { getInstanceInfo, requestOne } from './src/core/ipc-client.ts';
 import { bus }                   from './src/core/event-bus.ts';
+import type { LauncherHandle }   from './src/core/launcher.ts';
+import type { LogManagerHandle } from './src/core/log-manager.ts';
 import { disposeSharedPowerShell } from './src/services/powershell.ts';
 import type { ManagedProcessDef } from './src/types/managed-process.types.ts';
+import { getVersion } from './src/utils/version.ts';
 import { App } from './src/ui/App.tsx';
 
 /** Clear terminal screen, reset cursor and text attributes. */
@@ -52,16 +54,6 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
     process.stderr.write(`[MetWatch] config: ${w}\n`);
   }
 
-  // Merge managed process defs: config-defined + CLI-supplied
-  const configDefs: ManagedProcessDef[] = config.managedProcesses;
-  const cliNames   = new Set(extraDefs.map(d => d.name));
-  const mergedDefs = [
-    ...configDefs.filter(d => !cliNames.has(d.name)),
-    ...extraDefs,
-  ];
-
-  const hasManaged = mergedDefs.length > 0;
-
   // Shared panel visibility — mutated by App.tsx, read by managers to skip hidden panels
   const panelVisibility = {
     cpu:       config.panels.cpu       !== false,
@@ -73,31 +65,28 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
     logs:      config.panels.logs      !== false,
   };
 
-  const launcher        = hasManaged ? createLauncher(mergedDefs)                    : null;
-  const logManager      = hasManaged ? createLogManager(config.logScrollback)        : null;
-  const runtimeManager  = mergedDefs.some(d => d.inspect) ? createRuntimeManager(config.refreshInterval) : null;
+  // ── Host: attach to a daemon, or own the managed processes ────────────────
+  const running = await getInstanceInfo();
+  let source: { launcher: LauncherHandle; logManager: LogManagerHandle; close: () => void };
 
-  // Wire launcher stderr → runtime-manager. Stays subscribed for the whole
-  // session: every restart prints a new inspector URL.
-  const unsubs: Array<() => void> = [];
-
-  if (runtimeManager) {
-    const inspectable = new Set(mergedDefs.filter(d => d.inspect).map(d => d.name));
-
-    unsubs.push(bus.on('log:line', ({ id, stream, line }) => {
-      if (stream !== 'stderr' || !inspectable.has(id)) return;
-      const url = extractInspectorUrl(line);
-      const pid = launcher?.get(id)?.pid;
-      if (url && pid) runtimeManager.register(id, pid, url);
-    }));
-
-    const forget = ({ id }: { id: string }): void => {
-      runtimeManager.unregister(id);
-      removeRuntimeMetrics(id);
-    };
-    unsubs.push(bus.on('managed:stopped', forget));
-    unsubs.push(bus.on('managed:crashed', forget));
+  if (running?.mode === 'daemon') {
+    for (const def of extraDefs) {
+      try {
+        await requestOne({ type: 'start', def });
+      } catch (err) {
+        process.stderr.write(`[MetWatch] could not start "${def.name}" in the daemon: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+    }
+    const remote = await connectRemoteHost({ scrollback: config.logScrollback });
+    source = { launcher: remote.launcher, logManager: remote.logManager, close: remote.close };
+  } else {
+    // Merge managed process defs: config-defined + CLI-supplied (CLI wins by name)
+    const cliNames   = new Set(extraDefs.map(d => d.name));
+    const mergedDefs = [...config.managedProcesses.filter(d => !cliNames.has(d.name)), ...extraDefs];
+    const host = await createHost({ config, defs: mergedDefs, mode: 'tui', version: getVersion() });
+    source = { launcher: host.launcher, logManager: host.logManager, close: host.stop };
   }
+  const { launcher, logManager } = source;
 
   const metricsManager = createMetricsManager({
     intervalMs: config.refreshInterval,
@@ -106,27 +95,17 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
   const processManager = createProcessManager(
     config,
     () => panelVisibility.processes,
-    () => new Set((launcher?.getAll() ?? []).flatMap(p => (p.pid !== null ? [p.pid] : []))),
+    () => new Set(launcher.getAll().flatMap(p => (p.pid !== null ? [p.pid] : []))),
   );
 
   metricsManager.start();
   processManager.start();
 
-  launcher?.startAll();
-
-  let ipcServer: IpcServerHandle | null = null;
-  let quitting = false;
-  void (async () => {
-    const server = await startIpcServer({ launcher, logManager });
-    if (quitting) server?.close();
-    else ipcServer = server;
-  })();
-
   // ── Error handling ────────────────────────────────────────────────────────
 
-  unsubs.push(bus.on('app:error', ({ source, error }) => {
-    process.stderr.write(`[MetWatch] error [${source}]: ${error.message}\n`);
-  }));
+  const unsubError = bus.on('app:error', ({ source: where, error }) => {
+    process.stderr.write(`[MetWatch] error [${where}]: ${error.message}\n`);
+  });
 
   process.on('unhandledRejection', (reason) => {
     const msg = reason instanceof Error ? reason.message : String(reason);
@@ -135,17 +114,15 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
 
   // ── Teardown ──────────────────────────────────────────────────────────────
 
+  let quitting = false;
   function quit(): void {
     if (quitting) return;
     quitting = true;
     bus.emit('ui:quit', undefined);
     metricsManager.stop();
     processManager.stop();
-    runtimeManager?.stop();
-    ipcServer?.close();
-    launcher?.stopAll();
-    logManager?.destroy();
-    for (const unsub of unsubs) unsub();
+    source.close();
+    unsubError();
     disposeSharedPowerShell();
     unmount();
     clearTerminal();
@@ -159,6 +136,7 @@ export async function main(extraDefs: ManagedProcessDef[] = []): Promise<void> {
     hostname: os.hostname(),
     platform: PLATFORM_NAMES[process.platform] ?? process.platform,
     bootTime: Date.now() - os.uptime() * 1000,
+    attached: running?.mode === 'daemon',
   };
 
   const { unmount } = render(

@@ -1,18 +1,18 @@
 // ---------------------------------------------------------------------------
 // Memory Widget
 //
-//   ┌─ Memory ──────────── 31.3 GB ─┐
+//   ╭─ Memory ──────────── 31.3 GB ─╮
 //   │ RAM  ████████████░░░░░   71%  │
 //   │ used 22.1G  avail 9.2G        │
 //   │ Swap ██░░░░░░░░░░░░░░░    8%  │  (only when swap exists)
 //   │ ▁▂▂▃▃▃▃▄▄▅▅▅▅▅▅▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │  RAM % history, fills spare rows
-//   └───────────────────────────────┘
+//   ╰───────────────────────────────╯
 // ---------------------------------------------------------------------------
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
-import { getMemoryMetrics } from '../../core/state-manager.ts';
+import { getMemoryMetrics, getProcesses } from '../../core/state-manager.ts';
 import type { MemoryMetrics } from '../../types/metrics.types.ts';
 import { formatBytes, formatBytesCompact } from '../../utils/formatters.ts';
 import { ACCENT, MUTED } from '../theme.ts';
@@ -56,7 +56,10 @@ export const MemoryPanel = React.memo(function MemoryPanel({ width, height }: Pr
       `avail ${formatBytesCompact(metrics.free)}`,
       ...(metrics.cached > 0 ? [`cache ${formatBytesCompact(metrics.cached)}`] : []),
     ].join('  ');
-    const textRows = 2 + (hasSwap ? 1 : 0);
+    // Top consumers take a line only when the history chart keeps >= 3 rows.
+    const top = [...getProcesses()].sort((a, b) => b.memory - a.memory).slice(0, 4);
+    const showTop = top.length > 0 && h - (2 + (hasSwap ? 1 : 0)) >= 4;
+    const textRows = 2 + (hasSwap ? 1 : 0) + (showTop ? 1 : 0);
     const chartRows = Math.max(0, h - textRows);
 
     body = (
@@ -64,6 +67,14 @@ export const MemoryPanel = React.memo(function MemoryPanel({ width, height }: Pr
         <MeterLine label="RAM" percent={metrics.percent} width={w} />
         <Text wrap="truncate" color={MUTED}>{detail}</Text>
         {hasSwap && <MeterLine label="Swap" percent={swapPct} width={w} />}
+        {showTop && (
+          <Text wrap="truncate">
+            <Text color={MUTED}>top </Text>
+            {top.map((p, i) => (
+              <Text key={p.pid}>{i > 0 ? <Text color={MUTED}> · </Text> : null}{p.name} <Text color={MUTED}>{formatBytesCompact(p.memory)}</Text></Text>
+            ))}
+          </Text>
+        )}
         {chartRows > 0 && (
           <AreaChart values={history.current.last(w)} width={w} height={chartRows} max={100} color={ACCENT.memory} />
         )}

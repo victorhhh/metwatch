@@ -1,83 +1,68 @@
 // ---------------------------------------------------------------------------
 // CLI command: logs
 //
-// Prints buffered logs for a managed process from a running MetWatch
-// instance (over IPC). With --follow / -f, keeps streaming new lines until
-// Ctrl+C or until the instance exits.
-//
-// Usage:
-//   mw logs <name> [--follow] [--lines <n>]
+// Buffered (and optionally live) stdout/stderr of managed processes from the
+// running instance, with time and pattern filters. `--json` streams NDJSON.
 // ---------------------------------------------------------------------------
 
 import { HELP_LOGS } from '../help.ts';
-import { isNoInstanceError, sendIpcRequest } from '../ipc-client.ts';
+import { EXIT_USAGE, fail, parseCommandArgs } from '../output.ts';
+import { compileGrep, MAX_GREP_LENGTH, type IpcRequest } from '../../core/ipc.ts';
+import { sendIpcRequest } from '../../core/ipc-client.ts';
+import { parseDuration } from '../../utils/duration.ts';
 import type { LogLine } from '../../core/log-manager.ts';
 
-interface LogsOptions {
-  name:   string;
-  follow: boolean;
-  lines:  number;
-}
-
-export function parseLogsArgs(argv: string[]): LogsOptions | null {
-  const [name, ...rest] = argv;
-  if (!name || name.startsWith('-')) {
-    console.error('Error: missing process name.\n');
-    console.log(HELP_LOGS);
-    return null;
-  }
-
-  let follow = false;
-  let lines  = 50;
-
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i];
-    if (arg === '--follow' || arg === '-f') {
-      follow = true;
-    } else if (arg === '--lines' || arg === '-n') {
-      const n = parseInt(rest[++i] ?? '', 10);
-      if (isNaN(n) || n < 1) {
-        console.error('Error: --lines must be a positive integer.');
-        return null;
-      }
-      lines = n;
-    } else {
-      console.error(`Error: unknown option "${arg}"\n`);
-      console.log(HELP_LOGS);
-      return null;
-    }
-  }
-
-  return { name, follow, lines };
-}
-
-function formatLine(l: LogLine): string {
-  const time = new Date(l.timestamp).toLocaleTimeString();
-  return `${time} ${l.stream === 'stderr' ? '[err] ' : ''}${l.line}`;
+function formatLine(l: LogLine, showId: boolean): string {
+  const time = new Date(l.timestamp).toLocaleTimeString([], { hour12: false });
+  return `${time} ${showId ? `[${l.id}] ` : ''}${l.stream === 'stderr' ? '! ' : ''}${l.line}`;
 }
 
 export async function runLogs(argv: string[]): Promise<void> {
-  const opts = parseLogsArgs(argv);
-  if (!opts) process.exit(1);
+  const { values, positionals } = parseCommandArgs(argv, {
+    follow: { type: 'boolean', short: 'f' },
+    lines:  { type: 'string', short: 'n' },
+    since:  { type: 'string' },
+    grep:   { type: 'string' },
+    json:   { type: 'boolean' },
+  }, HELP_LOGS);
+  if (values.help) return void console.log(HELP_LOGS);
 
-  let failed = false;
-  try {
-    await sendIpcRequest(
-      { type: 'logs', name: opts.name, lines: opts.lines, follow: opts.follow },
-      (msg) => {
-        if (msg.type === 'log') {
-          const out = formatLine(msg.line);
-          if (msg.line.stream === 'stderr') console.error(out);
-          else console.log(out);
-        } else if (msg.type === 'error') {
-          console.error(`Error: ${msg.message}`);
-          failed = true;
-        }
-      },
-    );
-  } catch (err) {
-    console.error(isNoInstanceError(err) ? err.message : `Error: ${String(err)}`);
-    process.exit(1);
+  const json = values.json === true;
+  const [name] = positionals;
+  if (!name) fail('missing process name (or "all")', { json, code: EXIT_USAGE, help: HELP_LOGS });
+
+  const lines = values.lines === undefined ? 50 : Number(values.lines);
+  if (!Number.isInteger(lines) || lines < 1) fail('--lines must be a positive integer', { json, code: EXIT_USAGE });
+
+  const req: IpcRequest = { type: 'logs', name, lines, follow: values.follow === true };
+  if (values.since !== undefined) {
+    const ms = parseDuration(values.since);
+    if (ms === null) fail(`--since must be a duration like 30s, 5m or 2h, got: ${values.since}`, { json, code: EXIT_USAGE });
+    req.since = Date.now() - ms;
   }
-  if (failed) process.exit(1);
+  if (values.grep !== undefined) {
+    if (values.grep.length > MAX_GREP_LENGTH) fail(`--grep is limited to ${MAX_GREP_LENGTH} characters`, { json, code: EXIT_USAGE });
+    try {
+      compileGrep(values.grep);
+    } catch (err) {
+      fail(`invalid --grep pattern: ${err instanceof Error ? err.message : String(err)}`, { json, code: EXIT_USAGE });
+    }
+    req.grep = values.grep;
+  }
+
+  let error: string | null = null;
+  try {
+    await sendIpcRequest(req, (msg) => {
+      if (msg.type === 'log') {
+        if (json) process.stdout.write(JSON.stringify(msg.line) + '\n');
+        else if (msg.line.stream === 'stderr') console.error(formatLine(msg.line, name === 'all'));
+        else console.log(formatLine(msg.line, name === 'all'));
+      } else if (msg.type === 'error') {
+        error = msg.message;
+      }
+    });
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err), { json });
+  }
+  if (error !== null) fail(error, { json });
 }

@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
 // CPU Widget
 //
-//   ┌─ CPU ─────────────────────── AMD Ryzen 7 5700G ─┐
+//   ╭─ CPU ─────────────────────── AMD Ryzen 7 5700G ─╮
 //   │ Total ██████░░░░░░░ 34%  ▂▃▅▃▂▁▂▃▅▆▅▃           │  meter + history
 //   │  0 ████░  22%   1 ██░░░  12%   2 █████  51%     │  per-core grid
-//   └─────────────────────────────────────────────────┘
+//   ╰─────────────────────────────────────────────────╯
 //
 // Cores are laid out in as many columns as needed to fit the panel height.
 // As cells get narrower the grid degrades from meters to compact cells
@@ -16,7 +16,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Box, Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
-import { getCpuMetrics } from '../../core/state-manager.ts';
+import { getCpuMetrics, getProcesses } from '../../core/state-manager.ts';
 import type { CpuMetrics } from '../../types/metrics.types.ts';
 import { ACCENT, MUTED, statusColor } from '../theme.ts';
 import { coreGrid } from '../layout.ts';
@@ -101,6 +101,9 @@ export const CpuPanel = React.memo(function CpuPanel({ width, height }: Props): 
       }
     }
     const hidden = Math.max(0, grid.rows - (h - 1));
+    // Spare rows below the grid show the busiest processes (from the process poll).
+    const spare = Math.max(0, h - 1 - grid.rows);
+    const busiest = spare > 0 ? [...getProcesses()].sort((a, b) => b.cpu - a.cpu).filter(p => p.cpu > 0).slice(0, 4) : [];
 
     body = (
       <>
@@ -112,12 +115,30 @@ export const CpuPanel = React.memo(function CpuPanel({ width, height }: Props): 
         </Text>
         {coreRows.slice(0, hidden > 0 ? h - 2 : h - 1)}
         {hidden > 0 && <Text color={MUTED}>+{hidden + 1} rows of cores hidden</Text>}
+        {busiest.length > 0 && (
+          <Text wrap="truncate">
+            <Text color={MUTED}>top </Text>
+            {busiest.map((p, i) => (
+              <Text key={p.pid}>{i > 0 ? <Text color={MUTED}> · </Text> : null}{p.name} <Text color={MUTED}>{p.cpu.toFixed(1)}%</Text></Text>
+            ))}
+          </Text>
+        )}
       </>
     );
   }
 
   return (
-    <Panel title="CPU" info={metrics ? `${metrics.model} · ${metrics.coreCount} threads` : undefined} accent={ACCENT.cpu} width={width} height={height}>
+    <Panel
+      title="CPU"
+      info={metrics
+        ? metrics.loadAvg
+          ? `load ${metrics.loadAvg.map(n => n.toFixed(2)).join(' ')} · ${metrics.model}`
+          : `${metrics.model} · ${metrics.coreCount} threads`
+        : undefined}
+      accent={ACCENT.cpu}
+      width={width}
+      height={height}
+    >
       {body}
     </Panel>
   );

@@ -23,6 +23,8 @@ export interface CpuMetrics {
   model: string;
   /** Number of logical cores */
   coreCount: number;
+  /** 1 / 5 / 15 minute load averages; null where the OS has none (Windows) */
+  loadAvg: [number, number, number] | null;
   /** Timestamp of this snapshot (unix ms) */
   timestamp: number;
 }
@@ -134,6 +136,8 @@ export interface NetworkMetrics {
   totalRxBytesPerSec: number;
   /** Total upload across all interfaces (bytes/sec) */
   totalTxBytesPerSec: number;
+  /** TCP socket counts; null where they can't be read cheaply (macOS) */
+  tcp: { established: number; listening: number } | null;
   /** Timestamp of this snapshot (unix ms) */
   timestamp: number;
 }

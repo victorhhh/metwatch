@@ -15,8 +15,15 @@
 import os from 'os';
 import si from 'systeminformation';
 import type { CpuMetrics, MemoryMetrics } from '../types/metrics.types.ts';
+import { getSharedPowerShell } from './powershell.ts';
 
 const USE_OS_MODULE = process.platform === 'win32';
+
+function loadAverage(): [number, number, number] | null {
+  if (process.platform === 'win32') return null; // os.loadavg() is always [0,0,0] there
+  const [a = 0, b = 0, c = 0] = os.loadavg();
+  return [a, b, c];
+}
 
 // ── CPU (os module) ───────────────────────────────────────────────────────────
 
@@ -63,6 +70,7 @@ function fetchCpuMetricsOs(): CpuMetrics {
     cores:     cores.map((u, index) => ({ index, usage: round1(u) })),
     model:     cpus[0]?.model.trim() || 'Unknown CPU',
     coreCount: cpus.length,
+    loadAvg:   loadAverage(),
     timestamp: Date.now(),
   };
 }
@@ -94,6 +102,7 @@ async function fetchCpuMetricsSi(): Promise<CpuMetrics> {
     })),
     model,
     coreCount: load.cpus.length,
+    loadAvg: loadAverage(),
     timestamp: Date.now(),
   };
 }
@@ -103,6 +112,47 @@ export async function fetchCpuMetrics(): Promise<CpuMetrics> {
 }
 
 // ── Memory ────────────────────────────────────────────────────────────────────
+
+// Windows page file ("swap"): sizes in MB from WMI through the shared
+// PowerShell session (~35ms). Refreshed at most every PAGEFILE_TTL_MS, and
+// never awaited by the memory poll — the first reading appears a tick later.
+const PAGEFILE_TTL_MS = 30_000;
+const PAGEFILE_SCRIPT =
+  "Get-CimInstance Win32_PageFileUsage | ForEach-Object { \"$($_.AllocatedBaseSize)`t$($_.CurrentUsage)\" }";
+
+let _pagefile: { total: number; used: number } = { total: 0, used: 0 };
+let _pagefileTs = 0;
+let _pagefileInFlight = false;
+
+/** Sum page files from "allocatedMB<TAB>usedMB" lines. Exported for tests. */
+export function parsePageFileOutput(raw: string): { total: number; used: number } {
+  let total = 0;
+  let used = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    const [a, u] = line.split('\t');
+    const allocated = Number(a);
+    const current = Number(u);
+    if (!Number.isFinite(allocated) || !Number.isFinite(current) || a === undefined || a.trim() === '') continue;
+    total += allocated * 1024 * 1024;
+    used  += current * 1024 * 1024;
+  }
+  return { total, used };
+}
+
+function refreshPageFile(): void {
+  if (_pagefileInFlight || Date.now() - _pagefileTs < PAGEFILE_TTL_MS) return;
+  _pagefileInFlight = true;
+  void (async () => {
+    try {
+      _pagefile = parsePageFileOutput(await getSharedPowerShell().run(PAGEFILE_SCRIPT, 5_000));
+    } catch {
+      // keep the previous value
+    } finally {
+      _pagefileTs = Date.now();
+      _pagefileInFlight = false;
+    }
+  })();
+}
 
 export async function fetchMemoryMetrics(): Promise<MemoryMetrics> {
   if (USE_OS_MODULE) {
@@ -116,8 +166,8 @@ export async function fetchMemoryMetrics(): Promise<MemoryMetrics> {
       percent:   total > 0 ? round1((used / total) * 100) : 0,
       active:    used,
       cached:    0, // not exposed by the os module
-      swapTotal: 0, // page file size would need PowerShell/WMI
-      swapUsed:  0,
+      swapTotal: (refreshPageFile(), _pagefile.total),
+      swapUsed:  _pagefile.used,
       timestamp: Date.now(),
     };
   }

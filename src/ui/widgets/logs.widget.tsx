@@ -1,10 +1,10 @@
 // ---------------------------------------------------------------------------
 // Logs Widget
 //
-//   ┌─ Logs [l] ───────────────────────────── all ←→ · following ─┐
+//   ╭─ Logs [l] ───────────────────────────── all ←→ · following ─╮
 //   │ 14:02:11 api  │ listening on :3000                           │
 //   │ 14:02:12 jobs │ ! connection refused                          │
-//   └──────────────────────────────────────────────────────────────┘
+//   ╰──────────────────────────────────────────────────────────────╯
 //
 // Keys while focused: ↑↓ / PgUp PgDn scroll (pauses following), End or G
 // resumes following, ←/→ cycle the source filter (all → each process).

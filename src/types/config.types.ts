@@ -21,6 +21,30 @@ export interface WatchedProcess {
  */
 export type PanelVisibility = Partial<Record<PanelName, boolean>>;
 
+export interface AlertWebhook {
+  /** http(s) endpoint that receives a POST per alert */
+  url: string;
+  /** Payload shape: generic JSON, Slack ({text}) or Discord ({content}) */
+  format: 'json' | 'slack' | 'discord';
+}
+
+export interface AlertsConfig {
+  webhooks: AlertWebhook[];
+  /** Alert when a managed process crashes. Default: true */
+  crash: boolean;
+  /** Alert when a process crashes this many times within the window (crash loop). null disables. */
+  restartLoop: { restarts: number; withinSec: number } | null;
+  /** Alert when a process's memory exceeds this many MB. null disables. */
+  memoryMB: number | null;
+  /** Minimum seconds between two alerts of the same kind for the same process. */
+  cooldownSec: number;
+}
+
+export interface IntegrationsConfig {
+  /** Show and control PM2 apps as `pm2:<name>` when a PM2 daemon is reachable. Default: true */
+  pm2: boolean;
+}
+
 export interface MetWatchConfig {
   /**
    * Processes to highlight in the "Watched" view (f key).
@@ -54,6 +78,9 @@ export interface MetWatchConfig {
    * Example: { "disk": false, "runtime": false }
    */
   panels: PanelVisibility;
+  /** Notifications for crashes, restart loops and memory limits (dashboard or daemon must be running). */
+  alerts: AlertsConfig;
+  integrations: IntegrationsConfig;
 }
 
 /** Resolved config — all fields guaranteed (defaults merged in) */
@@ -77,4 +104,12 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
     processes: true,
     logs:      true,
   },
+  alerts: {
+    webhooks:    [],
+    crash:       true,
+    restartLoop: { restarts: 5, withinSec: 300 },
+    memoryMB:    null,
+    cooldownSec: 300,
+  },
+  integrations: { pm2: true },
 };

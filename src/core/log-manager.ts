@@ -15,12 +15,9 @@
 
 import { bus } from './event-bus.ts';
 
-export interface LogLine {
-  id:        string;
-  stream:    'stdout' | 'stderr';
-  line:      string;
-  timestamp: number;
-}
+import type { LogLine } from '../types/monitor.types.ts';
+
+export type { LogLine };
 
 // ── Circular buffer ────────────────────────────────────────────────────────
 

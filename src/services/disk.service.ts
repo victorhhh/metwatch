@@ -10,15 +10,76 @@
 //   si.disksIO()  → read/write OPERATIONS per second (rIO_sec / wIO_sec)
 //
 // Both IO calls compute rates against their previous invocation, so the first
-// call returns null rates. Neither is supported on Windows — IO is reported as
-// unavailable there instead of as a fake 0 B/s.
+// call returns null rates. Neither works on Windows, where IO comes from the
+// raw PhysicalDisk(_Total) performance counters via the shared PowerShell
+// session (~30ms; the very first CIM query can take ~2s, so it runs in the
+// background and the panel shows "measuring IO…" until two samples exist).
 // ---------------------------------------------------------------------------
 
 import si from 'systeminformation';
 import type { DiskMetrics, DiskMount, DiskIO } from '../types/metrics.types.ts';
+import { getSharedPowerShell } from './powershell.ts';
 
 const FS_SIZE_TTL_MS = 30_000;
-const IO_SUPPORTED   = process.platform !== 'win32';
+const IS_WINDOWS     = process.platform === 'win32';
+
+// ── Windows: raw perf counters ───────────────────────────────────────────────
+
+const WIN_DISK_SCRIPT =
+  "Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter \"Name='_Total'\" | ForEach-Object { " +
+  "\"$($_.DiskReadBytesPersec)`t$($_.DiskWriteBytesPersec)`t$($_.DiskReadsPersec)`t$($_.DiskWritesPersec)`t$($_.Timestamp_Sys100NS)\" }";
+
+export interface WinDiskSample {
+  readBytes:  number;
+  writeBytes: number;
+  reads:      number;
+  writes:     number;
+  /** 100ns ticks */
+  timestamp:  number;
+}
+
+export function parseWindowsDiskOutput(raw: string): WinDiskSample | null {
+  const f = raw.trim().split('\t').map(Number);
+  if (f.length < 5 || f.some(n => !Number.isFinite(n))) return null;
+  return { readBytes: f[0]!, writeBytes: f[1]!, reads: f[2]!, writes: f[3]!, timestamp: f[4]! };
+}
+
+/** Rates between two raw counter samples; null if they can't be compared. Exported for tests. */
+export function diskIoFromSamples(prev: WinDiskSample | null, curr: WinDiskSample | null): DiskIO | null {
+  if (!prev || !curr) return null;
+  const dtSec = (curr.timestamp - prev.timestamp) / 1e7;
+  if (!(dtSec > 0)) return null;
+  const rate = (a: number, b: number): number => (b >= a ? (b - a) / dtSec : 0);
+  return {
+    readBytesPerSec:  Math.round(rate(prev.readBytes, curr.readBytes)),
+    writeBytesPerSec: Math.round(rate(prev.writeBytes, curr.writeBytes)),
+    readIOPS:         Math.round(rate(prev.reads, curr.reads)),
+    writeIOPS:        Math.round(rate(prev.writes, curr.writes)),
+  };
+}
+
+let _winPrev: WinDiskSample | null = null;
+let _winIo: DiskIO | null = null;
+let _winInFlight = false;
+
+/** Kick off a background sample; the latest computed rates are returned immediately. */
+function sampleWindowsDiskIo(): DiskIO | null {
+  if (!_winInFlight) {
+    _winInFlight = true;
+    void (async () => {
+      try {
+        const curr = parseWindowsDiskOutput(await getSharedPowerShell().run(WIN_DISK_SCRIPT, 10_000));
+        _winIo = diskIoFromSamples(_winPrev, curr) ?? _winIo;
+        if (curr) _winPrev = curr;
+      } catch {
+        // keep previous rates
+      } finally {
+        _winInFlight = false;
+      }
+    })();
+  }
+  return _winIo;
+}
 
 let _fsSizeCache: si.Systeminformation.FsSizeData[] = [];
 let _fsSizeTs    = 0;
@@ -61,11 +122,11 @@ export async function fetchDiskMetrics(): Promise<DiskMetrics> {
 
   const [fsSizes, fsStats, disksIo] = await Promise.all([
     getFsSizes(),
-    IO_SUPPORTED ? si.fsStats().catch(() => null) : Promise.resolve(null),
-    IO_SUPPORTED ? si.disksIO().catch(() => null) : Promise.resolve(null),
+    IS_WINDOWS ? Promise.resolve(null) : si.fsStats().catch(() => null),
+    IS_WINDOWS ? Promise.resolve(null) : si.disksIO().catch(() => null),
   ]);
 
-  const diskIo = buildDiskIo(fsStats, disksIo);
+  const diskIo = IS_WINDOWS ? sampleWindowsDiskIo() : buildDiskIo(fsStats, disksIo);
 
   // Filter out pseudo-filesystems (tmpfs, devfs, etc.) that have 0 total size.
   const mounts: DiskMount[] = fsSizes
@@ -83,7 +144,7 @@ export async function fetchDiskMetrics(): Promise<DiskMetrics> {
   return {
     mounts,
     io: diskIo,
-    ioSupported: IO_SUPPORTED,
+    ioSupported: true,
     timestamp: now,
   };
 }

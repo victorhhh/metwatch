@@ -1,4 +1,6 @@
 {
+  // The browser app has its own tsconfig (DOM types): src/web/app/tsconfig.json
+  "exclude": ["node_modules", "src/web/app"],
   "compilerOptions": {
     // Environment setup & latest features
     "lib": ["ESNext"],

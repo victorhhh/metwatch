@@ -13,11 +13,13 @@ export interface HostInfo {
   platform: string;
   /** Unix ms when the machine booted */
   bootTime: number;
+  /** True when the dashboard is attached to a background daemon */
+  attached?: boolean;
 }
 
 // ── Header ────────────────────────────────────────────────────────────────────
 
-export function Header({ host, width, managedCount }: { host: HostInfo; width: number; managedCount: number }): React.ReactElement {
+export function Header({ host, width, managedCount, pm2Count = 0 }: { host: HostInfo; width: number; managedCount: number; pm2Count?: number }): React.ReactElement {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -35,26 +37,45 @@ export function Header({ host, width, managedCount }: { host: HostInfo; width: n
     cpu ? `${cpu.coreCount} threads` : null,
     mem ? formatBytes(mem.total, 0) : null,
     `${getProcesses().length} procs`,
-    managedCount > 0 ? `${managedCount} managed` : null,
+    managedCount > 0 ? `${managedCount} managed${pm2Count > 0 ? ` (${pm2Count} pm2)` : ''}` : null,
   ].filter((f): f is string => f !== null);
 
-  // Right block: gap + "cpu  57%  " + "mem  73%  " + "20:27:23 "
-  const rightWidth = 2 + (cpu ? 10 : 0) + (mem ? 10 : 0) + 9;
+  // Right block: gap + "cpu ━━━━──── 57%  " + "mem ━━━━──── 73%  " + "20:27:23 "
+  const rightWidth = 2 + (cpu ? LOAD_W : 0) + (mem ? LOAD_W : 0) + 9;
 
   return (
     <Box width={width} justifyContent="space-between">
       <Box width={Math.max(0, width - rightWidth)} flexShrink={0}>
         <Text wrap="truncate">
-          <Text inverse bold color={ACCENT.cpu}> MetWatch </Text>
-          <Text color={MUTED}> {facts.join('  ·  ')}</Text>
+          <Text inverse bold color={ACCENT.cpu}> ◆ MetWatch </Text>
+          {host.attached && <Text color={ACCENT.runtime} bold> ● daemon</Text>}
+          <Text color={MUTED}>  {facts.join(' · ')}</Text>
         </Text>
       </Box>
       <Text>
-        {cpu && <Text color={MUTED}>cpu <Text color={statusColor(cpu.usage)} bold>{`${Math.round(cpu.usage)}%`.padStart(4)}</Text>  </Text>}
-        {mem && <Text color={MUTED}>mem <Text color={statusColor(mem.percent)} bold>{`${Math.round(mem.percent)}%`.padStart(4)}</Text>  </Text>}
+        {cpu && <HeaderLoad label="cpu" percent={cpu.usage} />}
+        {mem && <HeaderLoad label="mem" percent={mem.percent} />}
         <Text bold>{clock} </Text>
       </Text>
     </Box>
+  );
+}
+
+const LOAD_BAR = 8;
+/** "cpu " + bar + " " + "57%" padded to 4 + 2 spaces */
+const LOAD_W = 4 + LOAD_BAR + 1 + 4 + 2;
+
+function HeaderLoad({ label, percent }: { label: string; percent: number }): React.ReactElement {
+  const filled = Math.round((Math.min(100, Math.max(0, percent)) / 100) * LOAD_BAR);
+  const color = statusColor(percent);
+  return (
+    <Text>
+      <Text color={MUTED}>{label} </Text>
+      <Text color={color}>{'━'.repeat(filled)}</Text>
+      <Text color={MUTED}>{'─'.repeat(LOAD_BAR - filled)}</Text>
+      <Text color={color} bold>{` ${`${Math.round(percent)}%`.padStart(4)}`}</Text>
+      <Text>  </Text>
+    </Text>
   );
 }
 
@@ -79,8 +100,8 @@ export function Footer({ width, hints, message }: {
       <Text wrap="truncate">
         {hints.map((h, i) => (
           <Text key={h.key + h.label}>
-            {i > 0 ? '  ' : ' '}
-            <Text inverse bold> {h.key} </Text>
+            {i > 0 ? <Text color={MUTED}>  ·  </Text> : ' '}
+            <Text color={ACCENT.cpu} bold>{h.key}</Text>
             <Text color={MUTED}> {h.label}</Text>
           </Text>
         ))}
@@ -94,7 +115,7 @@ export function Footer({ width, hints, message }: {
 const HELP: Array<[string, Array<[string, string]>]> = [
   ['Global', [
     ['Tab', 'switch focus: processes ⇄ logs'],
-    ['d n R p', 'toggle Disk / Network / Runtime / Processes'],
+    ['d n R p', 'toggle Disk / Network / Managed / Processes'],
     ['?', 'toggle this help'],
     ['q  Ctrl+C', 'quit'],
   ]],
@@ -104,13 +125,18 @@ const HELP: Array<[string, Array<[string, string]>]> = [
     ['/', 'filter by name, command or PID (Esc clears)'],
     ['c m o', 'sort by CPU / memory / cycle columns'],
     ['a f', 'all / watched processes'],
+    ['Enter', 'open details: charts, logs, actions'],
     ['K', 'kill selected (asks to confirm)'],
-    ['r s', 'restart / stop managed process'],
+    ['r s u', 'restart / stop / reload managed or PM2 app'],
   ]],
   ['Logs', [
     ['↑↓ PgUp PgDn', 'scroll (pauses following)'],
     ['G End', 'follow new output'],
     ['← →', 'filter by process'],
+  ]],
+  ['Process details', [
+    ['Esc ←', 'back to the dashboard'],
+    ['r s u K', 'restart / stop / reload / kill'],
   ]],
 ];
 
@@ -143,7 +169,7 @@ export function HelpOverlay({ width, height }: { width: number; height: number }
   const top = Math.max(0, Math.floor((height - lines.length - 2) / 2));
   return (
     <Box position="absolute" marginLeft={Math.max(0, Math.floor((width - boxW) / 2))} marginTop={top}>
-      <Box borderStyle="single" borderColor={ACCENT.cpu} flexDirection="column" width={boxW}>
+      <Box borderStyle="round" borderColor={ACCENT.cpu} flexDirection="column" width={boxW}>
         {lines}
       </Box>
     </Box>

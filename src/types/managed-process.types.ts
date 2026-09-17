@@ -58,4 +58,34 @@ export interface ManagedProcess extends ManagedProcessDef {
   startedAt: number | null;
   /** Exit code of the most recent run. null if still running. */
   exitCode: number | null;
+  /** Who runs the process. Absent means MetWatch's own launcher. */
+  source?: ManagedSource;
+  /** Every OS PID of the process (cluster apps have one per instance). */
+  pids?: number[];
+  /** PM2 only: process ids of the app's instances. */
+  pmIds?: number[];
+  /** PM2 only: execution mode and instance count. */
+  execMode?: 'fork' | 'cluster';
+  instances?: number;
+  /** Runtime metrics reported by the process manager itself (PM2's axm probes). */
+  runtime?: ManagedRuntimeMetrics;
+}
+
+export type ManagedSource = 'metwatch' | 'pm2';
+
+export interface ManagedRuntimeMetrics {
+  heapUsedBytes?:  number;
+  heapTotalBytes?: number;
+  eventLoopLagMs?: number;
+  eventLoopLagP95Ms?: number;
+  /** Summed over instances */
+  cpuPercent?: number;
+  memoryBytes?: number;
+}
+
+/** Name prefix that routes a managed process to PM2. */
+export const PM2_PREFIX = 'pm2:';
+
+export function isPm2Name(name: string): boolean {
+  return name.startsWith(PM2_PREFIX);
 }

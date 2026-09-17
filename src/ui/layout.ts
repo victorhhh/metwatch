@@ -5,12 +5,12 @@
 // and height here, so widgets never guess their size from the terminal and
 // content can be fitted exactly (no wrapping, no clipped bars).
 //
-//   ┌ header (1 row) ─────────────────────────────┐
+//   ╭ header (1 row) ─────────────────────────────╮
 //   │ top:    CPU │ Memory │ Disk                 │
 //   │ middle: Network │ Runtime                   │   hidden when too short
 //   │ Processes                                   │
 //   │ Logs                                        │   only with managed processes
-//   └ footer (1 row) ─────────────────────────────┘
+//   ╰ footer (1 row) ─────────────────────────────╯
 // ---------------------------------------------------------------------------
 
 export interface LayoutInput {

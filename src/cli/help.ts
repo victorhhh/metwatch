@@ -8,93 +8,251 @@ MetWatch — terminal process monitoring & management tool
 Usage:
   mw [command] [options]
 
-Commands:
-  monitor                Open the TUI dashboard (no managed processes)
-  start <file>           Run a script as a managed process and open the TUI
-  list                   Print managed process states from the running instance
-  logs <name>            Print buffered logs from the running instance
-  stop <name|all>        Stop a managed process in the running instance
-  help [command]         Show help
+Dashboard:
+  monitor                  Open the TUI dashboard (default command)
+  start <file>             Run a script as a managed process (TUI, or --detach)
+
+Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
+  list                     Show managed processes
+  logs <name|all>          Print or follow logs
+  stop <name|all>          Stop managed process(es)
+  restart <name|all>       Restart managed process(es)
+  reload <name>            Zero-downtime reload (PM2 cluster apps)
+  wait <name>              Wait until a process is ready (log line / port)
+  history <name>           CPU / memory history (last 24h, per minute)
+  events [name]            Lifecycle events and alerts
+  daemon start|stop|status Run managed processes in the background, no TUI
+
+System & agents:
+  web                      Open the web dashboard (local only)
+  snapshot                 Print system metrics and top processes once
+  mcp                      Run an MCP server over stdio for AI agents
 
 Options:
-  -h, --help             Show this help message
-  -v, --version          Print version
+  -h, --help               Show help (also: mw help <command>)
+  -v, --version            Print version
+  --json                   Machine-readable output (most commands)
+
+Exit codes: 0 success · 1 failure · 2 usage error
 
 Examples:
-  mw                         Open dashboard (same as "mw monitor")
-  mw start server.ts         Run server.ts with Bun and watch it in the TUI
-  mw start app.py --name api Run app.py with Python, label it "api"
-  mw start ./bin --no-restart  Run without auto-restart
-  mw list                    Show all managed process states
-  mw logs api                Show buffered logs for "api"
-  mw logs api --follow       Tail live logs for "api"
-  mw stop api                Stop "api"
-  mw stop all                Stop all managed processes
+  mw                                   Open the dashboard
+  mw start server.ts --name api --detach
+  mw wait api --port 3000 --timeout 30s
+  mw logs api --since 5m --grep error --json
+  mw snapshot --json --top 5
+  mw logs pm2:web --grep error        PM2 apps work without a MetWatch instance
+
+PM2: apps of a running PM2 daemon appear automatically as pm2:<name>.
+     "all" targets MetWatch processes; "pm2:all" targets every PM2 app.
+`;
+
+export const HELP_MONITOR = `\
+Usage:
+  mw monitor
+
+Open the TUI dashboard. Requires an interactive terminal; without one, prints
+a one-time snapshot instead (see "mw snapshot"). If a daemon is running, the
+dashboard attaches to it and quitting leaves its processes running.
 `;
 
 export const HELP_START = `\
 Usage:
   mw start <file> [options]
 
-Launch a script as a MetWatch-managed process, then open the TUI dashboard.
-The runtime is inferred from the file extension unless --runtime is provided.
+Launch a script as a managed process. By default opens the dashboard (and the
+process stops when you quit). With --detach, hands it to the background daemon
+(starting one if needed) and returns immediately.
 
-  .ts / .tsx        → bun
-  .js / .mjs / .cjs → node
-  .py               → python
-  other             → executed directly
+The runtime is inferred from the file extension unless --runtime is provided:
+  .ts / .tsx → bun    .js / .mjs / .cjs → node    .py → python    other → executed directly
 
 Options:
-  --name <label>      Display name in the TUI  (default: basename of <file>)
+  --name <label>      Process name  (default: basename of <file>)
   --runtime <cmd>     Override the inferred runtime executable
   --no-restart        Disable auto-restart on crash
-  --inspect           Enable the Runtime panel (heap, event-loop lag) for
-                      Node/Bun scripts. Opens a debugger port on localhost.
   --cwd <dir>         Working directory for the child process
   --env KEY=VALUE     Set an environment variable (repeatable)
+  --inspect           Enable the Runtime panel (heap, event-loop lag) for
+                      Node/Bun scripts. Opens a debugger port on localhost.
+  --detach, -d        Run in the background daemon instead of the dashboard
+  --json              With --detach: print the started process as JSON
 
 Examples:
   mw start server.ts
   mw start app.py --name api --no-restart
-  mw start worker.js --cwd ./workers --env PORT=4000
+  mw start worker.js --cwd ./workers --env PORT=4000 --detach
 `;
 
 export const HELP_LIST = `\
 Usage:
-  mw list
+  mw list [--json]
 
-Print the live state of managed processes from a running MetWatch instance
-(\`mw\` or \`mw start\` in another terminal). If none is running, lists the
-definitions from metwatch.config.json instead.
-
-Columns: NAME  STATUS  PID  RESTARTS  UPTIME  COMMAND
+Show managed processes: MetWatch's own (from the running instance) and PM2
+apps as pm2:<name> (from the instance, or straight from PM2). Without a running
+instance, processes defined in metwatch.config.json are listed as stopped.
 `;
 
 export const HELP_LOGS = `\
 Usage:
-  mw logs <name> [options]
+  mw logs <name|all> [options]
 
-Print buffered stdout/stderr for a managed process from a running MetWatch
-instance.
+Print buffered stdout/stderr of managed processes from the running instance.
 
 Options:
-  --follow, -f        Tail live output (Ctrl+C to exit)
-  --lines, -n <n>     Number of lines to show  (default: 50)
+  --follow, -f          Keep streaming new lines (Ctrl+C to exit)
+  --lines, -n <n>       Number of buffered lines to show  (default: 50)
+  --since <duration>    Only lines newer than this, e.g. 30s, 5m, 2h
+  --grep <regex>        Only lines matching this pattern (case-insensitive)
+  --json                One JSON object per line: {id, stream, line, timestamp}
 
 Examples:
   mw logs api
-  mw logs api --follow
-  mw logs api --lines 100
+  mw logs all --since 10m --grep "error|warn"
+  mw logs api -f --json
 `;
 
 export const HELP_STOP = `\
 Usage:
-  mw stop <name|all>
+  mw stop <name|all> [--json]
 
-Gracefully stop a managed process (SIGTERM) in a running MetWatch instance.
-It will not be auto-restarted. Use "all" to stop every managed process.
+Gracefully stop managed process(es) (SIGTERM) in the running instance. They
+are not auto-restarted.
+`;
+
+export const HELP_RESTART = `\
+Usage:
+  mw restart <name|all> [--json]
+
+Restart managed process(es) in the running instance.
+`;
+
+export const HELP_RELOAD = `\
+Usage:
+  mw reload <name|pm2:all> [--json]
+
+Zero-downtime reload: PM2 cluster apps reload one instance at a time. PM2 apps
+in fork mode and MetWatch processes are restarted instead.
 
 Examples:
-  mw stop api
-  mw stop all
+  mw reload pm2:web
 `;
+
+export const HELP_HISTORY = `\
+Usage:
+  mw history <name> [--last <duration>] [--json]
+
+CPU and memory of a managed process, sampled once per minute by the running
+instance (dashboard or daemon) and kept for 24 hours.
+
+Options:
+  --last <duration>   Time window  (default: 1h, max: 24h)
+  --json              {name, minutes, points: [{at, cpu, memory}]}
+`;
+
+export const HELP_EVENTS = `\
+Usage:
+  mw events [name] [--since <duration>] [--limit <n>] [--json]
+
+Lifecycle events (started, stopped, crashed, restarted) and alerts recorded by
+the running instance. Alerts (crash, crash loop, memory limit) are configured
+in metwatch.config.json under "alerts" and can be sent to webhooks.
+`;
+
+export const HELP_WEB = `Usage:
+  mw web [--port <n>] [--no-open]
+
+Open the MetWatch web dashboard: system metrics, managed processes and PM2
+apps with history charts, live logs, events and restart / reload / stop.
+
+The dashboard listens on 127.0.0.1 only and is protected by a one-time token
+in the printed link. It attaches to the running MetWatch instance and starts
+the daemon if none runs. Ctrl+C stops the dashboard; processes keep running.
+
+Options:
+  --port <n>    Port to listen on  (default: 9615, or a free port if busy)
+  --no-open     Don't open the browser
+`;
+
+export const HELP_WAIT = `\
+Usage:
+  mw wait <name> [options]
+
+Block until a managed process is ready, then exit 0. Exits 1 if it crashes,
+stops or the timeout expires. With no condition, waits for it to be running.
+
+Options:
+  --log <regex>         Ready when a log line of the current run matches
+  --port <n>            Ready when localhost:<n> accepts TCP connections
+  --timeout <duration>  Give up after this long  (default: 60s)
+  --json                Print {ready, name, elapsedMs, reason?, matchedLine?, process}
+
+Examples:
+  mw start server.ts --name api --detach && mw wait api --port 3000
+  mw wait api --log "listening on" --timeout 2m
+`;
+
+export const HELP_SNAPSHOT = `\
+Usage:
+  mw snapshot [--json] [--top <n>]
+
+Print CPU, memory, disk, network, top processes and managed processes once.
+Uses the running instance when there is one; otherwise samples locally
+(takes about a second, because rates need two readings).
+
+Options:
+  --top <n>    Processes listed per ranking  (default: 10, max: 100)
+  --json       Full snapshot as JSON
+`;
+
+export const HELP_DAEMON = `\
+Usage:
+  mw daemon start [--cwd <dir>] [--json]
+  mw daemon stop [--json]
+  mw daemon status [--json]
+
+The daemon runs managed processes in the background without a dashboard, so
+they survive closing the terminal. It loads metwatch.config.json from --cwd
+(default: current directory) and starts its managedProcesses. Opening "mw"
+while it runs attaches the dashboard to it.
+
+Only one MetWatch instance per user owns managed processes: stop an open
+dashboard before starting the daemon.
+`;
+
+export const HELP_MCP = `\
+Usage:
+  mw mcp [--allow-exec]
+
+Run a Model Context Protocol server over stdio, for AI agents and editors.
+
+Tools: get_system_metrics, list_processes, list_managed, get_logs,
+       wait_until_ready, start_process, stop_process, restart_process,
+       reload_process, get_process_history, get_events, daemon_status
+
+PM2 apps are available as pm2:<name> in every tool.
+
+By default start_process can only start processes defined in
+metwatch.config.json (by name). --allow-exec also lets agents start arbitrary
+commands, which run as your user.
+
+Example client configuration:
+  { "mcpServers": { "metwatch": { "command": "mw", "args": ["mcp"] } } }
+`;
+
+export const COMMAND_HELP: Record<string, string> = {
+  web:      HELP_WEB,
+  reload:   HELP_RELOAD,
+  history:  HELP_HISTORY,
+  events:   HELP_EVENTS,
+  monitor:  HELP_MONITOR,
+  start:    HELP_START,
+  list:     HELP_LIST,
+  logs:     HELP_LOGS,
+  stop:     HELP_STOP,
+  restart:  HELP_RESTART,
+  wait:     HELP_WAIT,
+  snapshot: HELP_SNAPSHOT,
+  daemon:   HELP_DAEMON,
+  mcp:      HELP_MCP,
+};

@@ -1,11 +1,11 @@
 // ---------------------------------------------------------------------------
 // Process Table Widget
 //
-//   ┌─ Processes [p] ─────────────────────────────────────────── 1–18 of 94 ─┐
+//   ╭─ Processes [p] ─────────────────────────────────────────── 1–18 of 94 ─╮
 //   │  ALL   WATCHED   sort CPU   filter /node                                │
 //   │     PID  CPU%▼            MEM  MEM%  THR STATUS       NAME              │
 //   │   43596  23.1 ██░░░░░░░░  918M   2.9   31 ● running    api  node        │
-//   └────────────────────────────────────────────────────────────────────────┘
+//   ╰────────────────────────────────────────────────────────────────────────╯
 //
 // Managed processes are matched by PID (the OS process is "node"/"bun", the
 // managed name is e.g. "api"). Selection follows the process (by PID), not
@@ -25,6 +25,7 @@ import { ACCENT, MUTED, type InkColor } from '../theme.ts';
 import { processColumns, type ProcessColumn } from '../layout.ts';
 import { Panel, innerWidth, innerHeight } from '../components/panel.tsx';
 import { Meter } from '../components/charts.tsx';
+import { STATUS_BADGE } from './process-detail.widget.tsx';
 
 export type FlashTone = 'info' | 'success' | 'error';
 
@@ -40,6 +41,8 @@ interface Props {
   findManaged:    (pid: number) => ManagedProcess | undefined;
   hasManaged:     boolean;
   onKillRequest:  (proc: ProcessInfo) => void;
+  /** Enter: open the detail view for the selected process */
+  onOpen:         (proc: ProcessInfo, managedName: string | undefined) => void;
   onFlash:        (text: string, tone: FlashTone) => void;
 }
 
@@ -47,12 +50,7 @@ const SORT_ORDER: ProcessSortKey[] = ['cpu', 'memory', 'name', 'pid'];
 const SORT_LABEL: Record<ProcessSortKey, string> = { cpu: 'CPU', memory: 'MEM', name: 'NAME', pid: 'PID' };
 const SORT_COLUMN: Record<ProcessSortKey, ProcessColumn['key']> = { cpu: 'cpu', memory: 'memory', name: 'name', pid: 'pid' };
 
-const MANAGED_BADGE: Record<string, { glyph: string; color: InkColor }> = {
-  running:    { glyph: '●', color: 'green' },
-  restarting: { glyph: '↻', color: 'yellow' },
-  crashed:    { glyph: '✕', color: 'red' },
-  stopped:    { glyph: '■', color: 'gray' },
-};
+const MANAGED_BADGE = STATUS_BADGE;
 
 /** Filter by view mode + text, then sort. Exported for tests. */
 export function selectRows(
@@ -101,7 +99,7 @@ function cell(text: string, col: ProcessColumn): string {
 }
 
 export const ProcessTablePanel = React.memo(function ProcessTablePanel(props: Props): React.ReactElement {
-  const { config, width, height, focused, active, filter, findManaged, hasManaged, onKillRequest, onFlash } = props;
+  const { config, width, height, focused, active, filter, findManaged, hasManaged, onKillRequest, onOpen, onFlash } = props;
 
   const [mode, setMode]     = useState<ProcessViewMode>('all');
   const [sort, setSort]     = useState<ProcessSortKey>('cpu');
@@ -176,19 +174,23 @@ export const ProcessTablePanel = React.memo(function ProcessTablePanel(props: Pr
 
     if (!selected) return;
     if (input === 'K') return onKillRequest(selected);
+    if (key.return) return onOpen(selected, managedByPid.get(selected.pid)?.name);
 
-    if (input === 'r' || input === 's') {
+    if (input === 'r' || input === 's' || input === 'u') {
       const managed = managedByPid.get(selected.pid);
       if (!managed) {
-        onFlash(`${selected.name} (${selected.pid}) is not managed by MetWatch`, 'error');
+        onFlash(`${selected.name} (${selected.pid}) is not managed by MetWatch or PM2`, 'error');
         return;
       }
       if (input === 'r') {
         bus.emit('managed:restart:requested', { id: managed.name });
         onFlash(`Restarting ${managed.name}…`, 'info');
-      } else {
+      } else if (input === 's') {
         bus.emit('managed:stop:requested', { id: managed.name });
         onFlash(`Stopping ${managed.name}…`, 'info');
+      } else {
+        bus.emit('managed:reload:requested', { id: managed.name });
+        onFlash(managed.execMode === 'cluster' ? `Reloading ${managed.name} (zero downtime)…` : `Reloading ${managed.name} (restart)…`, 'info');
       }
     }
   });

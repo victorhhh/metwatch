@@ -11,6 +11,9 @@ import { resolve } from 'path';
 import {
   DEFAULT_CONFIG,
   MIN_REFRESH_INTERVAL_MS,
+  type AlertsConfig,
+  type AlertWebhook,
+  type IntegrationsConfig,
   type ResolvedConfig,
   type WatchedProcess,
   type PanelVisibility,
@@ -52,6 +55,40 @@ function parseWatched(v: unknown, warnings: string[]): WatchedProcess[] | null {
   return out;
 }
 
+/**
+ * Validate one managed process definition (from the config file or an IPC
+ * `start` request). Relative `cwd` values resolve against the current
+ * directory.
+ */
+export function parseManagedProcessDef(item: unknown, where = 'process'): { def: ManagedProcessDef } | { error: string } {
+  if (!isRecord(item)) return { error: `${where} must be an object` };
+
+  const { name, command, args, autoRestart, cwd, env, inspect } = item;
+  if (typeof name !== 'string' || name === '')       return { error: `${where} needs a non-empty "name"` };
+  if (name.length > 64 || /[\u0000-\u001f]/.test(name)) return { error: `${where}.name must be at most 64 printable characters` };
+  if (typeof command !== 'string' || command === '') return { error: `${where} needs a non-empty "command"` };
+  if (args !== undefined && !(Array.isArray(args) && args.every(a => typeof a === 'string'))) {
+    return { error: `${where}.args must be an array of strings` };
+  }
+  if (env !== undefined && !(isRecord(env) && Object.values(env).every(x => typeof x === 'string'))) {
+    return { error: `${where}.env must map strings to strings` };
+  }
+  if (cwd !== undefined && typeof cwd !== 'string')         return { error: `${where}.cwd must be a string` };
+  if (autoRestart !== undefined && typeof autoRestart !== 'boolean') return { error: `${where}.autoRestart must be a boolean` };
+  if (inspect !== undefined && typeof inspect !== 'boolean')         return { error: `${where}.inspect must be a boolean` };
+
+  const def: ManagedProcessDef = {
+    name,
+    command,
+    args:        (args as string[] | undefined) ?? [],
+    autoRestart: autoRestart ?? true,
+  };
+  if (typeof cwd === 'string') def.cwd = resolve(cwd);
+  if (env !== undefined)       def.env = env as Record<string, string>;
+  if (inspect !== undefined)   def.inspect = inspect;
+  return { def };
+}
+
 function parseManaged(v: unknown, warnings: string[]): ManagedProcessDef[] | null {
   if (!Array.isArray(v)) {
     warnings.push('managedProcesses must be an array');
@@ -59,29 +96,9 @@ function parseManaged(v: unknown, warnings: string[]): ManagedProcessDef[] | nul
   }
   const out: ManagedProcessDef[] = [];
   v.forEach((item, i) => {
-    const where = `managedProcesses[${i}]`;
-    if (!isRecord(item)) { warnings.push(`${where} must be an object`); return; }
-
-    const { name, command, args, autoRestart, cwd, env, inspect } = item;
-    if (typeof name !== 'string' || name === '')       { warnings.push(`${where} needs a non-empty "name"`); return; }
-    if (typeof command !== 'string' || command === '') { warnings.push(`${where} needs a non-empty "command"`); return; }
-    if (args !== undefined && !(Array.isArray(args) && args.every(a => typeof a === 'string'))) {
-      warnings.push(`${where}.args must be an array of strings`); return;
-    }
-    if (env !== undefined && !(isRecord(env) && Object.values(env).every(x => typeof x === 'string'))) {
-      warnings.push(`${where}.env must map strings to strings`); return;
-    }
-
-    const def: ManagedProcessDef = {
-      name,
-      command,
-      args:        (args as string[] | undefined) ?? [],
-      autoRestart: typeof autoRestart === 'boolean' ? autoRestart : true,
-    };
-    if (typeof cwd === 'string')      def.cwd = resolve(cwd);
-    if (env !== undefined)            def.env = env as Record<string, string>;
-    if (typeof inspect === 'boolean') def.inspect = inspect;
-    out.push(def);
+    const result = parseManagedProcessDef(item, `managedProcesses[${i}]`);
+    if ('error' in result) warnings.push(result.error);
+    else out.push(result.def);
   });
   return out;
 }
@@ -100,13 +117,86 @@ function parsePanels(v: unknown, warnings: string[]): PanelVisibility | null {
   return out;
 }
 
+function parseAlerts(v: unknown, warnings: string[]): AlertsConfig {
+  const out: AlertsConfig = {
+    ...DEFAULT_CONFIG.alerts,
+    webhooks: [],
+    restartLoop: DEFAULT_CONFIG.alerts.restartLoop && { ...DEFAULT_CONFIG.alerts.restartLoop },
+  };
+  if (!isRecord(v)) {
+    warnings.push('alerts must be an object');
+    return out;
+  }
+  const { webhooks, crash, restartLoop, memoryMB, cooldownSec } = v;
+
+  if (webhooks !== undefined) {
+    if (!Array.isArray(webhooks)) {
+      warnings.push('alerts.webhooks must be an array');
+    } else {
+      webhooks.forEach((w, i) => {
+        const where = `alerts.webhooks[${i}]`;
+        if (!isRecord(w) || typeof w['url'] !== 'string') { warnings.push(`${where} needs a "url"`); return; }
+        let url: URL;
+        try {
+          url = new URL(w['url']);
+        } catch {
+          warnings.push(`${where}.url is not a valid URL`); return;
+        }
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') { warnings.push(`${where}.url must be http(s)`); return; }
+        const format = w['format'] ?? 'json';
+        if (format !== 'json' && format !== 'slack' && format !== 'discord') { warnings.push(`${where}.format must be json, slack or discord`); return; }
+        out.webhooks.push({ url: url.toString(), format } satisfies AlertWebhook);
+      });
+    }
+  }
+  if (crash !== undefined) {
+    if (typeof crash === 'boolean') out.crash = crash;
+    else warnings.push('alerts.crash must be a boolean');
+  }
+  if (restartLoop !== undefined) {
+    if (restartLoop === null || restartLoop === false) out.restartLoop = null;
+    else if (isRecord(restartLoop) && isPositiveInt(restartLoop['restarts']) && isPositiveInt(restartLoop['withinSec'])) {
+      out.restartLoop = { restarts: restartLoop['restarts'], withinSec: restartLoop['withinSec'] };
+    } else warnings.push('alerts.restartLoop must be null or { "restarts": n, "withinSec": n }');
+  }
+  if (memoryMB !== undefined) {
+    if (memoryMB === null) out.memoryMB = null;
+    else if (isPositiveInt(memoryMB)) out.memoryMB = memoryMB;
+    else warnings.push('alerts.memoryMB must be null or a positive integer');
+  }
+  if (cooldownSec !== undefined) {
+    if (typeof cooldownSec === 'number' && Number.isInteger(cooldownSec) && cooldownSec >= 0) out.cooldownSec = cooldownSec;
+    else warnings.push('alerts.cooldownSec must be a non-negative integer');
+  }
+  return out;
+}
+
+function parseIntegrations(v: unknown, warnings: string[]): IntegrationsConfig {
+  const out: IntegrationsConfig = { ...DEFAULT_CONFIG.integrations };
+  if (!isRecord(v)) {
+    warnings.push('integrations must be an object');
+    return out;
+  }
+  if (v['pm2'] !== undefined) {
+    if (typeof v['pm2'] === 'boolean') out.pm2 = v['pm2'];
+    else warnings.push('integrations.pm2 must be a boolean');
+  }
+  return out;
+}
+
+function defaultConfig(): ResolvedConfig {
+  return {
+    ...DEFAULT_CONFIG,
+    panels: { ...DEFAULT_CONFIG.panels },
+    alerts: parseAlerts({}, []),
+    integrations: { ...DEFAULT_CONFIG.integrations },
+  };
+}
+
 /** Validate an already-parsed config object. Exported for tests. */
 export function resolveConfig(raw: unknown): ConfigResult {
   const warnings: string[] = [];
-  const config: ResolvedConfig = {
-    ...DEFAULT_CONFIG,
-    panels: { ...DEFAULT_CONFIG.panels },
-  };
+  const config = defaultConfig();
 
   if (!isRecord(raw)) {
     return { config, warnings: ['config root must be a JSON object'] };
@@ -138,6 +228,12 @@ export function resolveConfig(raw: unknown): ConfigResult {
   if (raw['panels'] !== undefined) {
     config.panels = { ...config.panels, ...(parsePanels(raw['panels'], warnings) ?? {}) };
   }
+  if (raw['alerts'] !== undefined) {
+    config.alerts = parseAlerts(raw['alerts'], warnings);
+  }
+  if (raw['integrations'] !== undefined) {
+    config.integrations = parseIntegrations(raw['integrations'], warnings);
+  }
 
   return { config, warnings };
 }
@@ -146,7 +242,7 @@ export function resolveConfig(raw: unknown): ConfigResult {
 export function loadConfig(dir: string = process.cwd()): ConfigResult {
   const path = resolve(dir, CONFIG_FILENAME);
   if (!existsSync(path)) {
-    return { config: { ...DEFAULT_CONFIG, panels: { ...DEFAULT_CONFIG.panels } }, warnings: [] };
+    return { config: defaultConfig(), warnings: [] };
   }
   let parsed: unknown;
   try {

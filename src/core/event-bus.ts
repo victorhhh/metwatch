@@ -24,6 +24,7 @@ import type {
   RuntimeMetrics,
 } from '../types/metrics.types.ts';
 import type { ProcessList, ProcessViewMode } from '../types/process.types.ts';
+import type { MonitorEvent } from '../types/monitor.types.ts';
 
 // ── Event catalog ─────────────────────────────────────────────────────────────
 // Every event name and its payload type lives here. The bus is a closed system:
@@ -49,6 +50,8 @@ export interface EventMap {
   'managed:restarted':         { id: string; pid: number; restarts: number };
   'managed:restart:requested': { id: string };
   'managed:stop:requested':    { id: string };
+  /** PM2 cluster apps: zero-downtime reload (other apps restart). */
+  'managed:reload:requested':  { id: string };
 
   // Log streaming (stdout/stderr from managed processes)
   'log:line':           { id: string; stream: 'stdout' | 'stderr'; line: string; timestamp: number };
@@ -59,6 +62,9 @@ export interface EventMap {
   'ui:view:toggled':   ProcessViewMode;
   'ui:panel:toggled':  { panel: PanelName; visible: boolean };
   'ui:quit':           undefined;
+
+  // Monitor (host): lifecycle events and alerts as recorded
+  'monitor:event': MonitorEvent;
 
   // Lifecycle
   'app:error': { source: string; error: Error };

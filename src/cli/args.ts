@@ -1,120 +1,127 @@
 // ---------------------------------------------------------------------------
 // CLI argument router
 //
-// Dispatches to the appropriate command handler based on the first positional
-// argument in process.argv. Uses the built-in `parseArgs` from 'util' for
-// top-level flags; each subcommand parses its own flags independently.
-//
-// Subcommand dispatch table:
-//   (none) / monitor  → open TUI, no managed processes
-//   start <file>      → launch managed process + open TUI
-//   list              → print managed process table
-//   logs <name>       → print / tail buffered logs
-//   stop <name|all>   → stop managed process(es)
-//   help [cmd]        → print help
+// Dispatches on the first positional argument. Command modules are imported
+// lazily so lightweight commands (list, logs, snapshot, mcp…) never load the
+// Ink/React dashboard. Each command parses its own flags strictly.
 // ---------------------------------------------------------------------------
 
-import { parseArgs } from 'util';
-import {
-  HELP_ROOT,
-  HELP_START,
-  HELP_LIST,
-  HELP_LOGS,
-  HELP_STOP,
-} from './help.ts';
-import { runMonitor }  from './commands/monitor.ts';
-import { runStart }    from './commands/start.ts';
-import { runList }     from './commands/list.ts';
-import { runLogs }     from './commands/logs.ts';
-import { runStop }     from './commands/stop.ts';
+import { COMMAND_HELP, HELP_ROOT } from './help.ts';
+import { disposeLocalBackend, enableLocalBackend } from '../core/local-backend.ts';
+import { EXIT_USAGE } from './output.ts';
+import { getVersion } from '../utils/version.ts';
 
-// Top-level flags only (--help / --version).
-// Subcommand flags are parsed inside each command module.
-const { values: topFlags, positionals } = parseArgs({
-  args: process.argv.slice(2),
-  options: {
-    help:    { type: 'boolean', short: 'h' },
-    version: { type: 'boolean', short: 'v' },
-  },
-  allowPositionals: true,
-  strict: false,
-});
+const rawArgs = process.argv.slice(2);
+const subIndex = rawArgs.findIndex(a => !a.startsWith('-'));
+const subcommand = subIndex === -1 ? undefined : rawArgs[subIndex];
+const topFlags = subIndex === -1 ? rawArgs : rawArgs.slice(0, subIndex);
+const subArgs = subIndex === -1 ? [] : rawArgs.slice(subIndex + 1);
 
-if (topFlags.version) {
-  // Version is injected at publish time; fall back to package.json read.
-  try {
-    const { readFileSync } = await import('fs');
-    const { resolve }      = await import('path');
-    const pkg = JSON.parse(
-      readFileSync(resolve(import.meta.dir, '../../package.json'), 'utf-8')
-    ) as { version?: string };
-    console.log(`metwatch ${pkg.version ?? '0.0.0'}`);
-  } catch {
-    console.log('metwatch 0.0.0');
-  }
+if (topFlags.includes('--version') || topFlags.includes('-v')) {
+  console.log(`metwatch ${getVersion()}`);
   process.exit(0);
 }
 
-// Subcommand flags must be read from the raw argv: with `strict: false`,
-// parseArgs turns `--name api` into a boolean flag plus a stray positional.
-const rawArgs    = process.argv.slice(2);
-const subIndex   = rawArgs.findIndex(a => !a.startsWith('-'));
-const subcommand = positionals[0];
-const subArgs    = subIndex === -1 ? [] : rawArgs.slice(subIndex + 1);
-
-if (topFlags.help && !subcommand) {
-  console.log(HELP_ROOT);
+if (topFlags.includes('--help') || topFlags.includes('-h')) {
+  console.log(subcommand ? COMMAND_HELP[subcommand] ?? HELP_ROOT : HELP_ROOT);
   process.exit(0);
 }
 
-if (topFlags.help && subcommand) {
-  const helpMap: Record<string, string> = {
-    start:   HELP_START,
-    list:    HELP_LIST,
-    logs:    HELP_LOGS,
-    stop:    HELP_STOP,
-    monitor: 'Usage: mw monitor\n\nOpen the TUI dashboard in read-only (observe) mode.\n',
-  };
-  console.log(helpMap[subcommand] ?? HELP_ROOT);
-  process.exit(0);
-}
+// Commands that can serve PM2 apps without a running MetWatch instance.
+const LOCAL_BACKEND_COMMANDS = new Set(['list', 'logs', 'stop', 'restart', 'reload', 'wait', 'snapshot', 'mcp']);
+if (subcommand && LOCAL_BACKEND_COMMANDS.has(subcommand)) enableLocalBackend();
 
 switch (subcommand) {
   case undefined:
-  case 'monitor':
-    await runMonitor();
-    break;
-
-  case 'start':
-    await runStart(subArgs);
-    break;
-
-  case 'list':
-    await runList();
-    break;
-
-  case 'logs':
-    await runLogs(subArgs);
-    break;
-
-  case 'stop':
-    await runStop(subArgs);
-    break;
-
-  case 'help': {
-    const helpMap: Record<string, string> = {
-      start:   HELP_START,
-      list:    HELP_LIST,
-      logs:    HELP_LOGS,
-      stop:    HELP_STOP,
-    };
-    const target = subArgs[0];
-    console.log(target && helpMap[target] ? helpMap[target] : HELP_ROOT);
+  case 'monitor': {
+    const { runMonitor } = await import('./commands/monitor.ts');
+    await runMonitor(subArgs);
     break;
   }
-
+  case 'start': {
+    const { runStart } = await import('./commands/start.ts');
+    await runStart(subArgs);
+    break;
+  }
+  case 'list': {
+    const { runList } = await import('./commands/list.ts');
+    await runList(subArgs);
+    break;
+  }
+  case 'logs': {
+    const { runLogs } = await import('./commands/logs.ts');
+    await runLogs(subArgs);
+    break;
+  }
+  case 'stop': {
+    const { runStop } = await import('./commands/stop.ts');
+    await runStop(subArgs);
+    break;
+  }
+  case 'restart': {
+    const { runRestart } = await import('./commands/stop.ts');
+    await runRestart(subArgs);
+    break;
+  }
+  case 'reload': {
+    const { runReload } = await import('./commands/stop.ts');
+    await runReload(subArgs);
+    break;
+  }
+  case 'history': {
+    const { runHistory } = await import('./commands/history.ts');
+    await runHistory(subArgs);
+    break;
+  }
+  case 'events': {
+    const { runEvents } = await import('./commands/history.ts');
+    await runEvents(subArgs);
+    break;
+  }
+  case 'wait': {
+    const { runWait } = await import('./commands/wait.ts');
+    await runWait(subArgs);
+    break;
+  }
+  case 'snapshot': {
+    const { runSnapshot } = await import('./commands/snapshot.ts');
+    await runSnapshot(subArgs);
+    break;
+  }
+  case 'daemon': {
+    const { runDaemonCommand } = await import('./commands/daemon.ts');
+    await runDaemonCommand(subArgs);
+    break;
+  }
+  case 'web': {
+    const { runWeb } = await import('./commands/web.ts');
+    await runWeb(subArgs);
+    break;
+  }
+  case 'mcp': {
+    const { runMcpCommand } = await import('./commands/mcp.ts');
+    await runMcpCommand(subArgs);
+    // The MCP server keeps running until stdin closes; nothing to dispose here.
+    break;
+  }
+  case '__daemon': {
+    // Internal: body of the detached daemon process (see core/daemon.ts).
+    const cwdIndex = subArgs.indexOf('--cwd');
+    const { runDaemon } = await import('../core/daemon.ts');
+    await runDaemon({ cwd: cwdIndex >= 0 ? subArgs[cwdIndex + 1] ?? process.cwd() : process.cwd(), version: getVersion() });
+    break;
+  }
+  case 'help': {
+    const target = subArgs[0];
+    console.log(target && COMMAND_HELP[target] ? COMMAND_HELP[target] : HELP_ROOT);
+    break;
+  }
   default:
-    console.error(`Unknown command: "${subcommand}"\n`);
-    console.log(HELP_ROOT);
-    process.exit(1);
+    process.stderr.write(`Error: unknown command "${subcommand}"\n\n${HELP_ROOT}\n`);
+    process.exit(EXIT_USAGE);
+}
+
+// Short-lived commands end here: close PM2 connections so the process can exit.
+if (subcommand !== 'mcp' && subcommand !== 'web' && subcommand !== 'monitor' && subcommand !== undefined && subcommand !== 'start' && subcommand !== '__daemon') {
+  await disposeLocalBackend();
 }

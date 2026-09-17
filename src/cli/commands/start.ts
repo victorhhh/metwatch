@@ -1,10 +1,11 @@
 // ---------------------------------------------------------------------------
 // CLI command: start
 //
-// Parses CLI flags and launches one managed process, then opens the TUI.
-//
-// Usage:
-//   mw start <file> [options]
+// Launch a script as a managed process:
+//   mw start <file>            → open the dashboard hosting it (or attach to a
+//                                running daemon and add it there)
+//   mw start <file> --detach   → add it to the background daemon (starting the
+//                                daemon if needed) and return
 //
 // Runtime inference:
 //   .ts / .tsx           → bun
@@ -15,10 +16,11 @@
 
 import { basename, extname, resolve } from 'path';
 import { HELP_START } from '../help.ts';
+import { EXIT_USAGE, fail, parseCommandArgs, printJson } from '../output.ts';
+import { isInteractive } from './monitor.ts';
 import type { ManagedProcessDef } from '../../types/managed-process.types.ts';
-import { main } from '../../../index.ts';
 
-function inferRuntime(file: string): { command: string; args: string[] } {
+export function inferRuntime(file: string): { command: string; args: string[] } {
   const ext = extname(file).toLowerCase();
   switch (ext) {
     case '.ts':
@@ -35,95 +37,64 @@ function inferRuntime(file: string): { command: string; args: string[] } {
   }
 }
 
-interface StartOptions {
-  file:       string;
-  name:       string;
-  runtime:    string | null;
-  autoRestart: boolean;
-  inspect:    boolean;
-  cwd:        string;
-  env:        Record<string, string>;
-}
+export async function runStart(argv: string[]): Promise<void> {
+  const { values, positionals } = parseCommandArgs(argv, {
+    name:         { type: 'string' },
+    runtime:      { type: 'string' },
+    'no-restart': { type: 'boolean' },
+    cwd:          { type: 'string' },
+    env:          { type: 'string', multiple: true },
+    inspect:      { type: 'boolean' },
+    detach:       { type: 'boolean', short: 'd' },
+    json:         { type: 'boolean' },
+  }, HELP_START);
+  if (values.help) return void console.log(HELP_START);
 
-function parseStartArgs(argv: string[]): StartOptions | null {
-  const [file, ...rest] = argv;
+  const json = values.json === true;
+  const [file, ...extra] = positionals;
+  if (!file) fail('missing <file> argument', { json, code: EXIT_USAGE, help: HELP_START });
+  if (extra.length > 0) fail(`unexpected argument "${extra[0]}"`, { json, code: EXIT_USAGE, help: HELP_START });
 
-  if (!file || file.startsWith('-')) {
-    console.error('Error: missing <file> argument.\n');
-    console.log(HELP_START);
-    return null;
+  const env: Record<string, string> = {};
+  for (const pair of values.env ?? []) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) fail(`--env value must be KEY=VALUE, got: ${pair}`, { json, code: EXIT_USAGE });
+    env[pair.slice(0, eq)] = pair.slice(eq + 1);
   }
 
   const absFile = resolve(process.cwd(), file);
-  let name        = basename(file, extname(file));
-  let runtime: string | null = null;
-  let autoRestart = true;
-  let inspect     = false;
-  let cwd         = process.cwd();
-  const env: Record<string, string> = {};
-
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i];
-    if (arg === '--name') {
-      name = rest[++i] ?? name;
-    } else if (arg === '--runtime') {
-      runtime = rest[++i] ?? null;
-    } else if (arg === '--no-restart') {
-      autoRestart = false;
-    } else if (arg === '--inspect') {
-      inspect = true;
-    } else if (arg === '--cwd') {
-      cwd = resolve(rest[++i] ?? process.cwd());
-    } else if (arg === '--env') {
-      const pair = rest[++i] ?? '';
-      const eqIdx = pair.indexOf('=');
-      if (eqIdx > 0) {
-        env[pair.slice(0, eqIdx)] = pair.slice(eqIdx + 1);
-      } else {
-        console.error(`Error: --env value must be KEY=VALUE, got: ${pair}`);
-        return null;
-      }
-    } else if (arg === '-h' || arg === '--help') {
-      console.log(HELP_START);
-      process.exit(0);
-    } else {
-      console.error(`Error: unknown option "${arg}"\n`);
-      console.log(HELP_START);
-      return null;
-    }
-  }
-
-  return { file: absFile, name, runtime, autoRestart, inspect, cwd, env };
-}
-
-export async function runStart(argv: string[]): Promise<void> {
-  const opts = parseStartArgs(argv);
-  if (!opts) {
-    process.exit(1);
-  }
-
-  const inferred = inferRuntime(opts.file);
-
-  let command: string;
-  let args: string[];
-
-  if (opts.runtime) {
-    command = opts.runtime;
-    args    = [opts.file];
-  } else {
-    command = inferred.command;
-    args    = inferred.args;
-  }
-
+  const inferred = inferRuntime(absFile);
   const def: ManagedProcessDef = {
-    name:        opts.name,
-    command,
-    args,
-    autoRestart: opts.autoRestart,
-    inspect:     opts.inspect,
-    cwd:         opts.cwd,
-    env:         Object.keys(opts.env).length > 0 ? opts.env : undefined,
+    name:        values.name ?? basename(file, extname(file)),
+    command:     values.runtime ?? inferred.command,
+    args:        values.runtime ? [absFile] : inferred.args,
+    autoRestart: values['no-restart'] !== true,
+    cwd:         resolve(values.cwd ?? process.cwd()),
+    inspect:     values.inspect === true,
   };
+  if (Object.keys(env).length > 0) def.env = env;
 
+  if (values.detach) {
+    const { ensureInstance } = await import('../../core/daemon.ts');
+    const { requestOne } = await import('../../core/ipc-client.ts');
+    try {
+      const { info, spawned } = await ensureInstance(process.cwd());
+      const res = await requestOne({ type: 'start', def });
+      if (json) {
+        printJson({ started: true, instance: info, daemonStarted: spawned, process: res.type === 'ok' ? res.process : undefined });
+      } else {
+        if (spawned) console.log(`[MetWatch] Started daemon (pid ${info.pid}).`);
+        console.log(`[MetWatch] ${res.type === 'ok' ? res.message : 'Started.'}`);
+      }
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err), { json });
+    }
+    return;
+  }
+
+  if (!isInteractive()) {
+    fail('the dashboard needs an interactive terminal. Use --detach to run the process in the background.', { json, code: EXIT_USAGE });
+  }
+  const { main } = await import('../../../index.ts');
   await main([def]);
 }

@@ -29,6 +29,8 @@ import { NetworkPanel }      from './widgets/network.widget.tsx';
 import { RuntimePanel }      from './widgets/runtime.widget.tsx';
 import { ProcessTablePanel, type FlashTone } from './widgets/process-table.widget.tsx';
 import { LogsPanel }         from './widgets/logs.widget.tsx';
+import { ProcessDetailPanel, createUsageHistory, type DetailTarget } from './widgets/process-detail.widget.tsx';
+import { getProcesses } from '../core/state-manager.ts';
 
 export type PanelVisibility = Record<'cpu' | 'memory' | 'disk' | 'network' | 'runtime' | 'processes' | 'logs', boolean>;
 
@@ -68,6 +70,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   const [mode, setMode] = useState<Mode>({ kind: 'normal' });
   const [filter, setFilter] = useState('');
   const [flash, setFlash] = useState<{ text: string; color: InkColor } | null>(null);
+  const [detail, setDetail] = useState<DetailTarget | null>(null);
 
   useEffect(() => {
     const onResize = (): void => setSize({ cols: stdout.columns ?? 80, rows: stdout.rows ?? 24 });
@@ -75,13 +78,29 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
     return () => { stdout.off('resize', onResize); };
   }, [stdout]);
 
+  // Managed processes can be added at runtime (IPC `start`), so re-read on lifecycle events.
+  const [managedVersion, setManagedVersion] = useState(0);
+  useEffect(() => {
+    const bump = (): void => setManagedVersion(v => v + 1);
+    const unsubs = [
+      bus.on('managed:started', bump),
+      bus.on('managed:stopped', bump),
+      bus.on('managed:crashed', bump),
+      bus.on('managed:restarted', bump),
+    ];
+    return () => { for (const u of unsubs) u(); };
+  }, []);
+
   // Stable identities so memoized panels don't re-render / re-subscribe on every App render
-  const managedDefs = useMemo(() => launcher?.getAll() ?? [], [launcher]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const managedDefs = useMemo(() => launcher?.getAll() ?? [], [launcher, managedVersion]);
+  const getManaged = useCallback(() => launcher?.getAll() ?? [], [launcher]);
+  const usageHistory = useMemo(() => createUsageHistory(getManaged), [getManaged]);
+  useEffect(() => bus.on('processes:updated', usageHistory.sample), [usageHistory]);
   const managedNames = useMemo(() => new Set(managedDefs.map(p => p.name)), [managedDefs]);
   const sources = useMemo(() => managedDefs.map(p => p.name), [managedDefs]);
-  const hasInspect = useMemo(() => managedDefs.some(p => p.inspect), [managedDefs]);
   const findManaged = useCallback(
-    (pid: number) => launcher?.getAll().find(p => p.pid === pid && p.status !== 'stopped'),
+    (pid: number) => launcher?.getAll().find(p => p.status !== 'stopped' && (p.pid === pid || (p.pids?.includes(pid) ?? false))),
     [launcher],
   );
 
@@ -100,6 +119,9 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   }), [showFlash]);
 
   const onKillRequest = useCallback((proc: ProcessInfo) => setMode({ kind: 'confirmKill', proc }), []);
+  const onOpen = useCallback((proc: ProcessInfo, managedName: string | undefined) => {
+    setDetail({ pid: proc.pid, name: proc.name, command: proc.command, ...(managedName ? { managed: managedName } : {}) });
+  }, []);
 
   const toggle = useCallback((key: keyof PanelVisibility): void => {
     setVisible(v => {
@@ -119,7 +141,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   const show = {
     disk:      visible.disk,
     network:   visible.network,
-    runtime:   visible.runtime && hasInspect,
+    runtime:   visible.runtime && managedDefs.length > 0,
     processes: visible.processes,
     logs:      visible.logs && hasLogs,
   };
@@ -153,6 +175,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
       case 'normal':
         if (input === 'q') return quit();
         if (input === '?') return setMode({ kind: 'help' });
+        if (detail) return detailInput(input, key);
         if (key.tab && show.logs && show.processes) return setFocus(f => (f === 'processes' ? 'logs' : 'processes'));
         if (input === 'l' && show.logs) return setFocus('logs');
         if (key.escape) {
@@ -166,7 +189,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
         if (input === 'd') return toggle('disk');
         if (input === 'n') return toggle('network');
         if (input === 'R') {
-          if (!hasInspect) return showFlash('Runtime panel needs managed processes started with --inspect', 'info');
+          if (managedDefs.length === 0) return showFlash('No managed processes yet — start one with `mw start <file>`', 'info');
           return toggle('runtime');
         }
         if (input === 'p') return toggle('processes');
@@ -174,7 +197,27 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
     }
   });
 
+  function detailInput(input: string, key: { escape: boolean; backspace: boolean; delete: boolean; leftArrow: boolean }): void {
+    if (!detail) return;
+    if (key.escape || key.backspace || key.delete || key.leftArrow) return setDetail(null);
+    const managed = detail.managed ? managedDefs.find(p => p.name === detail.managed) ?? launcher?.getAll().find(p => p.name === detail.managed) : undefined;
+    if (input === 'K') {
+      const pid = managed ? (managed.pids?.[0] ?? managed.pid) : detail.pid;
+      const proc = pid === null || pid === undefined ? undefined : getProcesses().find(p => p.pid === pid);
+      if (!proc) return showFlash(`${detail.managed ?? detail.name} is not running`, 'error');
+      return onKillRequest(proc);
+    }
+    if (input === 'r' || input === 's' || input === 'u') {
+      if (!managed) return showFlash(`${detail.name} (${detail.pid}) is not managed by MetWatch or PM2`, 'error');
+      if (input === 'r') { bus.emit('managed:restart:requested', { id: managed.name }); return showFlash(`Restarting ${managed.name}…`, 'info'); }
+      if (input === 's') { bus.emit('managed:stop:requested', { id: managed.name }); return showFlash(`Stopping ${managed.name}…`, 'info'); }
+      bus.emit('managed:reload:requested', { id: managed.name });
+      return showFlash(managed.execMode === 'cluster' ? `Reloading ${managed.name} (zero downtime)…` : `Reloading ${managed.name} (restart)…`, 'info');
+    }
+  }
+
   const layout = computeLayout({ cols: size.cols, rows: size.rows, show });
+  const detailHeight = Math.max(6, size.rows - 2 - layout.top.height);
   const normal = mode.kind === 'normal';
 
   // ── Footer content ────────────────────────────────────────────────────────
@@ -188,6 +231,12 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
     hints = [{ key: `/${filter}▏`, label: 'type to filter' }, { key: 'Enter', label: 'keep' }, { key: 'Esc', label: 'clear' }];
   } else if (mode.kind === 'help') {
     hints = [{ key: 'Esc', label: 'close help' }];
+  } else if (detail) {
+    hints = [
+      { key: 'Esc', label: 'back' },
+      ...(detail.managed ? [{ key: 'r s u', label: 'restart/stop/reload' }] : []),
+      { key: 'K', label: 'kill' }, { key: '?', label: 'help' }, { key: 'q', label: 'quit' },
+    ];
   } else if (effectiveFocus === 'logs') {
     hints = [
       { key: '↑↓', label: 'scroll' }, { key: 'G', label: 'follow' }, { key: '←→', label: 'source' },
@@ -196,8 +245,8 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   } else {
     hints = [
       { key: '↑↓', label: 'select' }, { key: '/', label: 'filter' }, { key: 'c m o', label: 'sort' },
-      { key: 'a f', label: 'all/watched' }, { key: 'K', label: 'kill' },
-      ...(managedNames.size > 0 ? [{ key: 'r s', label: 'restart/stop' }] : []),
+      { key: 'Enter', label: 'details' }, { key: 'a f', label: 'all/watched' }, { key: 'K', label: 'kill' },
+      ...(managedNames.size > 0 ? [{ key: 'r s u', label: 'restart/stop/reload' }] : []),
       ...(show.logs ? [{ key: 'Tab', label: 'logs' }] : []),
       { key: '?', label: 'help' }, { key: 'q', label: 'quit' },
     ];
@@ -205,7 +254,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
 
   return (
     <Box flexDirection="column" width={layout.cols} height={size.rows}>
-      <Header host={host} width={layout.cols} managedCount={managedNames.size} />
+      <Header host={host} width={layout.cols} managedCount={managedNames.size} pm2Count={managedDefs.filter(p => p.source === 'pm2').length} />
 
       <Box flexDirection="row" height={layout.top.height} flexShrink={0}>
         <CpuPanel width={layout.top.cpu} height={layout.top.height} />
@@ -213,10 +262,23 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
         {show.disk && <DiskPanel width={layout.top.disk} height={layout.top.height} />}
       </Box>
 
+      {detail && (
+        <ProcessDetailPanel
+          target={detail}
+          width={layout.cols}
+          height={detailHeight}
+          getManaged={getManaged}
+          logManager={logManager ?? NULL_LOG_MANAGER}
+          history={usageHistory}
+        />
+      )}
+
+      {/* Hidden rather than unmounted while the detail view is open, so charts keep their history and the table its selection. */}
+      <Box flexDirection="column" display={detail ? 'none' : 'flex'} flexShrink={0}>
       {layout.middle.height > 0 && (
         <Box flexDirection="row" height={layout.middle.height} flexShrink={0}>
           {layout.middle.network > 0 && <NetworkPanel width={layout.middle.network} height={layout.middle.height} />}
-          {layout.middle.runtime > 0 && <RuntimePanel width={layout.middle.runtime} height={layout.middle.height} />}
+          {layout.middle.runtime > 0 && <RuntimePanel width={layout.middle.runtime} height={layout.middle.height} getManaged={getManaged} />}
         </Box>
       )}
 
@@ -226,11 +288,12 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
           width={layout.cols}
           height={layout.processes}
           focused={effectiveFocus === 'processes'}
-          active={normal && effectiveFocus === 'processes'}
+          active={normal && !detail && effectiveFocus === 'processes'}
           filter={filter}
           findManaged={findManaged}
           hasManaged={managedNames.size > 0}
           onKillRequest={onKillRequest}
+          onOpen={onOpen}
           onFlash={showFlash}
         />
       )}
@@ -242,9 +305,10 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
           width={layout.cols}
           height={layout.logs}
           focused={effectiveFocus === 'logs'}
-          active={normal && effectiveFocus === 'logs'}
+          active={normal && !detail && effectiveFocus === 'logs'}
         />
       )}
+      </Box>
 
       <Footer width={layout.cols} hints={hints} message={message} />
 

@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // Panel — bordered box with the title embedded in the top border:
 //
-//   ┌─ CPU ──────────────── AMD Ryzen 7 ─┐
+//   ╭─ CPU ──────────────── AMD Ryzen 7 ─╮
 //   │ content (width - 4 columns)        │
-//   └────────────────────────────────────┘
+//   ╰────────────────────────────────────╯
 //
 // Ink has no border titles, so the top edge is drawn as a text line and the
 // Box renders the other three sides. Size is always explicit (from layout.ts).
@@ -37,7 +37,7 @@ export function innerHeight(height: number): number {
 
 /** Split the top border into [title, fill, info] so it spans exactly `width`. Exported for tests. */
 export function topBorder(width: number, title: string, info?: string): { title: string; fill: number; info: string } {
-  // "┌─" + " title " + fill + " info " + "─┐"
+  // "╭─" + " title " + fill + " info " + "─╮"
   let t = ` ${title} `;
   let i = info ? ` ${info} ` : '';
   let fill = width - 4 - t.length - i.length;
@@ -63,14 +63,14 @@ export function Panel({ title, info, hotkey, accent, width, height, focused = fa
   return (
     <Box flexDirection="column" width={width} height={height} flexShrink={0}>
       <Text wrap="truncate">
-        <Text color={border}>┌─</Text>
+        <Text color={border}>╭─</Text>
         <Text color={accent} bold>{top.title}</Text>
         <Text color={border}>{'─'.repeat(top.fill)}</Text>
         {top.info !== '' && <Text color={MUTED}>{top.info}</Text>}
-        <Text color={border}>─┐</Text>
+        <Text color={border}>─╮</Text>
       </Text>
       <Box
-        borderStyle="single"
+        borderStyle="round"
         borderTop={false}
         borderColor={border}
         width={width}

@@ -16,9 +16,52 @@
 // transferred in one tick). See computeRate().
 // ---------------------------------------------------------------------------
 
+import { readFile } from 'fs/promises';
 import si from 'systeminformation';
 import type { NetworkMetrics, NetworkInterface } from '../types/metrics.types.ts';
 import { getSharedPowerShell } from './powershell.ts';
+
+type TcpCounts = { established: number; listening: number };
+
+// ── TCP socket counts ─────────────────────────────────────────────────────────
+
+const WIN_TCP_SCRIPT =
+  "$g = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties(); " +
+  "\"$(@($g.GetActiveTcpConnections() | Where-Object { $_.State -eq 'Established' }).Count)`t$($g.GetActiveTcpListeners().Length)\"";
+
+/**
+ * Count ESTABLISHED (state 01) and LISTEN (state 0A) sockets in a
+ * /proc/net/tcp or /proc/net/tcp6 table. Exported for tests.
+ */
+export function countProcNetTcp(table: string): TcpCounts {
+  let established = 0;
+  let listening = 0;
+  for (const line of table.split('\n').slice(1)) {
+    const state = line.trim().split(/\s+/)[3];
+    if (state === '01') established++;
+    else if (state === '0A') listening++;
+  }
+  return { established, listening };
+}
+
+async function readTcpCounts(): Promise<TcpCounts | null> {
+  try {
+    if (process.platform === 'win32') {
+      const [e, l] = (await getSharedPowerShell().run(WIN_TCP_SCRIPT, 5_000)).trim().split('\t').map(Number);
+      return Number.isFinite(e) && Number.isFinite(l) ? { established: e!, listening: l! } : null;
+    }
+    if (process.platform === 'linux') {
+      const tables = await Promise.all(['/proc/net/tcp', '/proc/net/tcp6'].map(p => readFile(p, 'utf8').catch(() => '')));
+      return tables.map(countProcNetTcp).reduce((a, b) => ({
+        established: a.established + b.established,
+        listening:   a.listening + b.listening,
+      }));
+    }
+  } catch {
+    // fall through
+  }
+  return null; // macOS would need netstat/lsof — too expensive to poll
+}
 
 /** Cumulative counters for one interface at one point in time. */
 export interface IfaceCounters {
@@ -200,14 +243,18 @@ export function buildNetworkMetrics(
     interfaces,
     totalRxBytesPerSec: Math.round(totalRx),
     totalTxBytesPerSec: Math.round(totalTx),
+    tcp: null,
     timestamp: now,
   };
 }
 
 export async function fetchNetworkMetrics(): Promise<NetworkMetrics> {
-  const counters = process.platform === 'win32' ? await readCountersWindows() : await readCountersSi();
+  const [counters, tcp] = await Promise.all([
+    process.platform === 'win32' ? readCountersWindows() : readCountersSi(),
+    readTcpCounts(),
+  ]);
   const now = Date.now();
   const metrics = buildNetworkMetrics(_prev, counters, now);
   _prev = { ts: now, byIface: new Map(counters.map(c => [c.iface, c])) };
-  return metrics;
+  return { ...metrics, tcp };
 }
