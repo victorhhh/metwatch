@@ -1,6 +1,6 @@
 {
   "name": "metwatch",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Terminal process monitoring & management tool — like htop + PM2 in your terminal",
   "license": "MIT",
   "author": "elhuguito",
