@@ -56,7 +56,7 @@ import { METRICS_CONTENT_TYPE, renderMetrics } from './metrics.ts';
 import { EMBEDDED_APP } from './app-bundle.generated.ts';
 
 const LIVE_TOPIC = 'live';
-const ACTIONS: readonly ProcessAction[] = ['restart', 'stop', 'reload'];
+const ACTIONS: readonly ProcessAction[] = ['restart', 'stop', 'reload', 'remove'];
 
 export interface RemoteAccess {
   listen: string;
@@ -266,13 +266,25 @@ export async function startWebServer(opts: {
       audit({ user: username || null, address, action: 'login', ok: false, detail: 'throttled' });
       return json({ error: `Too many failed sign-in attempts. Try again in ${Math.ceil(wait / 60)} min.` }, 429, { 'retry-after': String(wait) });
     }
-    const who = username && password ? remote!.accounts.login(username, password) : null;
-    if (!who) {
+    const code = typeof value['code'] === 'string' ? value['code'].slice(0, 12) : undefined;
+    const result = username && password
+      ? remote!.accounts.signIn(username, password, code)
+      : { principal: null, reason: 'credentials' as const };
+    if (!result.principal) {
       throttle.failed(address, username);
-      audit({ user: username || null, address, action: 'login', ok: false, detail: 'wrong username or password' });
-      return json({ error: 'Wrong username or password.' }, 401);
+      // A missing second factor is not a wrong password: the form asks for the
+      // code instead of starting over, and the reply says nothing else.
+      if (result.reason === 'totp-required') {
+        audit({ user: username, address, action: 'login', ok: false, detail: 'two-factor code required' });
+        return json({ error: 'Enter the code from your authenticator app.', totp: true }, 401);
+      }
+      const detail = result.reason === 'totp-invalid' ? 'wrong two-factor code' : 'wrong username or password';
+      audit({ user: username || null, address, action: 'login', ok: false, detail });
+      return json(result.reason === 'totp-invalid'
+        ? { error: 'That code is not valid any more. Try the current one.', totp: true }
+        : { error: 'Wrong username or password.' }, 401);
     }
-    return { who, address, body: value };
+    return { who: result.principal, address, body: value };
   }
 
   // ── Server ────────────────────────────────────────────────────────────────
@@ -500,10 +512,14 @@ export async function startWebServer(opts: {
       const name = url.searchParams.get('name') ?? 'all';
       const grep = url.searchParams.get('grep') ?? undefined;
       if (grep && grep.length > MAX_GREP_LENGTH) return json({ error: 'grep too long' }, 400);
-      return json({ lines: await hub.logs({ name, lines: int('lines', 500, 2_000), ...(grep ? { grep } : {}) }) });
+      const since = int('since', 0, Number.MAX_SAFE_INTEGER);
+      const until = int('until', 0, Number.MAX_SAFE_INTEGER);
+      return json({ lines: await hub.logs({
+        name, lines: int('lines', 500, 2_000), ...(grep ? { grep } : {}), ...(since ? { since } : {}), ...(until ? { until } : {}),
+      }) });
     }
 
-    const action = url.pathname.match(/^\/api\/processes\/([^/]+)\/(restart|stop|reload)$/);
+    const action = url.pathname.match(/^\/api\/processes\/([^/]+)\/(restart|stop|reload|remove)$/);
     if (req.method === 'POST' && action) {
       const name = decodeURIComponent(action[1]!);
       const kind = action[2] as ProcessAction;

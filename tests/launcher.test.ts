@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { buildSpawnArgs, computeBackoffDelay, nextBackoffAttempt } from '../src/core/launcher.ts';
+import { EventEmitter } from 'events';
+import { bus } from '../src/core/event-bus.ts';
+import { buildSpawnArgs, computeBackoffDelay, createLauncher, nextBackoffAttempt, type LauncherHandle } from '../src/core/launcher.ts';
 
 describe('back-off', () => {
   test('delay schedule caps at 30s', () => {
@@ -79,4 +81,90 @@ describe('spawn failures', () => {
       for (const u of unsubs) u();
     }
   }, 15_000);
+});
+
+describe('restart and remove', () => {
+  /** A process that takes a while to exit after SIGTERM, as graceful servers do. */
+  function slowSpawn(exitMs: number): { spawn: typeof import('child_process').spawn; alive: Set<number>; signals: string[] } {
+    let pid = 100;
+    const alive = new Set<number>();
+    const signals: string[] = [];
+    const stream = () => Object.assign(new EventEmitter(), { setEncoding: () => undefined });
+    const spawn = (() => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: ++pid, stdout: stream(), stderr: stream(),
+        kill(signal: string) {
+          signals.push(signal);
+          setTimeout(() => { if (alive.delete(child.pid)) child.emit('exit', null, signal); }, exitMs);
+          return true;
+        },
+      });
+      alive.add(child.pid);
+      return child;
+    }) as unknown as typeof import('child_process').spawn;
+    return { spawn, alive, signals };
+  }
+
+  async function record(run: (launcher: LauncherHandle) => Promise<void>, fake: ReturnType<typeof slowSpawn>): Promise<string[]> {
+    const events: string[] = [];
+    const unsubs = (['started', 'stopped', 'crashed', 'restarted', 'removed'] as const).map(n => bus.on(`managed:${n}`, () => { events.push(n); }));
+    const launcher = createLauncher([{ name: 'api', command: 'x', args: [], autoRestart: true }], { spawn: fake.spawn });
+    try {
+      launcher.startAll();
+      await run(launcher);
+    } finally {
+      launcher.stopAll();
+      // Let the last run exit here, not in the middle of the next test.
+      while (fake.alive.size > 0) await Bun.sleep(20);
+      for (const u of unsubs) u();
+    }
+    return events;
+  }
+
+  test('a restart waits for a slow shutdown: one copy, no false crash', async () => {
+    const fake = slowSpawn(700);
+    const events = await record(async (l) => {
+      l.restart('api');
+      await Bun.sleep(1_300);
+      expect(fake.alive.size).toBe(1);
+      expect(l.get('api')).toMatchObject({ status: 'running', restarts: 1 });
+    }, fake);
+    expect(events.slice(0, 4)).toEqual(['started', 'stopped', 'started', 'restarted']);
+  });
+
+  test('stopping during a restart wins', async () => {
+    const fake = slowSpawn(200);
+    await record(async (l) => {
+      l.restart('api');
+      l.stop('api');
+      await Bun.sleep(800);
+      expect(fake.alive.size).toBe(0);
+      expect(l.get('api')?.status).toBe('stopped');
+    }, fake);
+  });
+
+  test('starting a stopped process is not counted as a restart', async () => {
+    const fake = slowSpawn(10);
+    const events = await record(async (l) => {
+      l.stop('api');
+      await Bun.sleep(50);
+      l.restart('api');
+      await Bun.sleep(500);
+      expect(l.get('api')).toMatchObject({ status: 'running', restarts: 0 });
+    }, fake);
+    expect(events.slice(0, 3)).toEqual(['started', 'stopped', 'started']);
+  });
+
+  test('remove stops it, forgets it and nothing brings it back', async () => {
+    const fake = slowSpawn(100);
+    const events = await record(async (l) => {
+      l.restart('api');
+      expect(l.remove('api')).toBe(true);
+      expect(l.remove('api')).toBe(false);
+      await Bun.sleep(700);
+      expect(fake.alive.size).toBe(0);
+      expect(l.getAll()).toEqual([]);
+    }, fake);
+    expect(events).toEqual(['started', 'removed']);
+  });
 });

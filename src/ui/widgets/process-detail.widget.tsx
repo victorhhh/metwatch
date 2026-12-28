@@ -25,12 +25,13 @@ import { bus } from '../../core/event-bus.ts';
 import { getProcesses } from '../../core/state-manager.ts';
 import type { LogManagerHandle } from '../../core/log-manager.ts';
 import type { ProcessList } from '../../types/process.types.ts';
-import type { ManagedProcess } from '../../types/managed-process.types.ts';
+import { baseName, sourceLabel, type ManagedProcess } from '../../types/managed-process.types.ts';
 import { fitEnd, formatBytes, formatUptime } from '../../utils/formatters.ts';
 import { ACCENT, MUTED, lagColor, type InkColor } from '../theme.ts';
 import { Panel, innerHeight, innerWidth } from '../components/panel.tsx';
 import { AreaChart } from '../components/charts.tsx';
 import { RingBuffer } from '../components/ring-buffer.ts';
+import { appHints } from '../app-actions.ts';
 
 const HISTORY = 600;
 
@@ -183,7 +184,7 @@ export function ProcessDetailPanel({ target, width, height, getManaged, logManag
   const w = innerWidth(width);
   const h = innerHeight(height);
   const managed = target.managed ? getManaged().find(p => p.name === target.managed) : undefined;
-  const label = managed ? managed.name.replace(/^pm2:/, '') : target.name;
+  const label = managed ? baseName(managed.name) : target.name;
 
   // ── Facts ─────────────────────────────────────────────────────────────────
   const badge = managed ? (STATUS_BADGE[managed.status] ?? { glyph: '◆', color: 'white' as InkColor }) : null;
@@ -245,13 +246,13 @@ export function ProcessDetailPanel({ target, width, height, getManaged, logManag
   const logRows = Math.max(0, h - headerRows - chartsHeight - 2); // blank + title
   const logs = hasLogs && logRows > 0 ? logManager.getLines(managed.name).slice(-logRows) : [];
 
-  const keys = managed ? 'r restart · s stop · u reload · K kill · Esc back' : 'K kill · Esc back';
+  const keys = [...(managed ? appHints(managed).map(k => `${k.key} ${k.label}`) : []), 'K kill', 'Esc back'].join(' · ');
 
   return (
     <Panel title={`${label} · Process`} info={keys} accent={ACCENT.processes} width={width} height={height} focused>
       <Text wrap="truncate">
         {badge && managed && <><Text color={badge.color}>{badge.glyph} </Text><Text bold>{managed.status}</Text><Text>  </Text></>}
-        {managed && <Text inverse color={managed.source === 'pm2' ? ACCENT.runtime : ACCENT.processes}>{managed.source === 'pm2' ? ' PM2 ' : ' MetWatch '}</Text>}
+        {managed && <Text inverse color={managed.source && managed.source !== 'metwatch' ? ACCENT.runtime : ACCENT.processes}> {sourceLabel(managed.source)} </Text>}
         {facts.map(([k, v], i) => <Text key={k}><Text color={MUTED}>{i > 0 || managed ? '  ' : ''}{k} </Text><Text>{v}</Text></Text>)}
       </Text>
       <Text wrap="truncate" color={MUTED}>{fitEnd(command, w)}</Text>

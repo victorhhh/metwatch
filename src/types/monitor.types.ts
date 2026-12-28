@@ -14,7 +14,7 @@ export type AlertKind = 'crash' | 'restart-loop' | 'memory';
 
 export interface MonitorEvent {
   at:       number;
-  kind:     'started' | 'stopped' | 'crashed' | 'restarted' | 'alert';
+  kind:     'started' | 'stopped' | 'crashed' | 'restarted' | 'removed' | 'alert';
   process:  string;
   message:  string;
   alert?:   AlertKind;

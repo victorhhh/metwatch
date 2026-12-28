@@ -27,7 +27,8 @@ import { MemoryPanel }       from './widgets/memory.widget.tsx';
 import { DiskPanel }         from './widgets/disk.widget.tsx';
 import { NetworkPanel }      from './widgets/network.widget.tsx';
 import { RuntimePanel }      from './widgets/runtime.widget.tsx';
-import { ProcessTablePanel, type FlashTone } from './widgets/process-table.widget.tsx';
+import { ProcessTablePanel } from './widgets/process-table.widget.tsx';
+import { appHints, isAppActionKey, notManagedMessage, removeRefusal, requestAppAction, type FlashTone } from './app-actions.ts';
 import { LogsPanel }         from './widgets/logs.widget.tsx';
 import { ProcessDetailPanel, createUsageHistory, type DetailTarget } from './widgets/process-detail.widget.tsx';
 import { getProcesses } from '../core/state-manager.ts';
@@ -49,6 +50,7 @@ type Mode =
   | { kind: 'normal' }
   | { kind: 'filter' }
   | { kind: 'confirmKill'; proc: ProcessInfo }
+  | { kind: 'confirmRemove'; name: string }
   | { kind: 'help' };
 
 const NULL_LOG_MANAGER: LogManagerHandle = {
@@ -71,6 +73,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   const [filter, setFilter] = useState('');
   const [flash, setFlash] = useState<{ text: string; color: InkColor } | null>(null);
   const [detail, setDetail] = useState<DetailTarget | null>(null);
+  const [selectedApp, setSelectedApp] = useState<string | null>(null);
 
   useEffect(() => {
     const onResize = (): void => setSize({ cols: stdout.columns ?? 80, rows: stdout.rows ?? 24 });
@@ -87,6 +90,10 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
       bus.on('managed:stopped', bump),
       bus.on('managed:crashed', bump),
       bus.on('managed:restarted', bump),
+      bus.on('managed:removed', ({ id }) => {
+        bump();
+        setDetail(d => (d?.managed === id ? null : d));
+      }),
     ];
     return () => { for (const u of unsubs) u(); };
   }, []);
@@ -121,6 +128,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   }), [showFlash]);
 
   const onKillRequest = useCallback((proc: ProcessInfo) => setMode({ kind: 'confirmKill', proc }), []);
+  const onRemoveRequest = useCallback((name: string) => setMode({ kind: 'confirmRemove', name }), []);
   const onOpen = useCallback((proc: ProcessInfo, managedName: string | undefined) => {
     setDetail({ pid: proc.pid, name: proc.name, command: proc.command, ...(managedName ? { managed: managedName } : {}) });
   }, []);
@@ -161,6 +169,14 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
         if (input.toLowerCase() === 'y') {
           bus.emit('process:kill:requested', { pid: mode.proc.pid });
           showFlash(`Sending SIGTERM to ${mode.proc.name} (${mode.proc.pid})…`, 'info');
+        }
+        setMode({ kind: 'normal' });
+        return;
+
+      case 'confirmRemove':
+        if (input.toLowerCase() === 'y') {
+          bus.emit('managed:remove:requested', { id: mode.name });
+          showFlash(`Removing ${mode.name}…`, 'info');
         }
         setMode({ kind: 'normal' });
         return;
@@ -209,13 +225,14 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
       if (!proc) return showFlash(`${detail.managed ?? detail.name} is not running`, 'error');
       return onKillRequest(proc);
     }
-    if (input === 'r' || input === 's' || input === 'u') {
-      if (!managed) return showFlash(`${detail.name} (${detail.pid}) is not managed by MetWatch or PM2`, 'error');
-      if (input === 'r') { bus.emit('managed:restart:requested', { id: managed.name }); return showFlash(`Restarting ${managed.name}…`, 'info'); }
-      if (input === 's') { bus.emit('managed:stop:requested', { id: managed.name }); return showFlash(`Stopping ${managed.name}…`, 'info'); }
-      bus.emit('managed:reload:requested', { id: managed.name });
-      return showFlash(managed.execMode === 'cluster' ? `Reloading ${managed.name} (zero downtime)…` : `Reloading ${managed.name} (restart)…`, 'info');
+    if (!isAppActionKey(input) && input !== 'D') return;
+    if (!managed) return showFlash(notManagedMessage(detail.name, detail.pid), 'error');
+    if (input === 'D') {
+      const refusal = removeRefusal(managed.name);
+      return refusal ? showFlash(refusal, 'info') : onRemoveRequest(managed.name);
     }
+    const { text, tone } = requestAppAction(input, managed);
+    showFlash(text, tone);
   }
 
   const layout = computeLayout({ cols: size.cols, rows: size.rows, show });
@@ -225,8 +242,13 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   // ── Footer content ────────────────────────────────────────────────────────
   let message: { text: string; color: InkColor } | null = flash;
   let hints: Hint[];
+  const detailApp = detail?.managed ? managedDefs.find(p => p.name === detail.managed) : undefined;
+  const cursorApp = selectedApp ? managedDefs.find(p => p.name === selectedApp) : undefined;
   if (mode.kind === 'confirmKill') {
     message = { text: `Kill ${mode.proc.name} (PID ${mode.proc.pid})?  y = yes, any other key = cancel`, color: 'red' };
+    hints = [];
+  } else if (mode.kind === 'confirmRemove') {
+    message = { text: `Stop ${mode.name} and remove it from MetWatch?  y = yes, any other key = cancel`, color: 'red' };
     hints = [];
   } else if (mode.kind === 'filter') {
     message = null;
@@ -236,7 +258,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
   } else if (detail) {
     hints = [
       { key: 'Esc', label: 'back' },
-      ...(detail.managed ? [{ key: 'r s u', label: 'restart/stop/reload' }] : []),
+      ...(detailApp ? appHints(detailApp) : []),
       { key: 'K', label: 'kill' }, { key: '?', label: 'help' }, { key: 'q', label: 'quit' },
     ];
   } else if (effectiveFocus === 'logs') {
@@ -246,9 +268,10 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
     ];
   } else {
     hints = [
+      // What the cursor is on comes first: this is how an app is started, stopped or removed.
+      ...(cursorApp ? appHints(cursorApp) : []),
       { key: '↑↓', label: 'select' }, { key: '/', label: 'filter' }, { key: 'c m o', label: 'sort' },
       { key: 'Enter', label: 'details' }, { key: 'a f', label: 'all/watched' }, { key: 'K', label: 'kill' },
-      ...(managedNames.size > 0 ? [{ key: 'r s u', label: 'restart/stop/reload' }] : []),
       ...(show.logs ? [{ key: 'Tab', label: 'logs' }] : []),
       { key: '?', label: 'help' }, { key: 'q', label: 'quit' },
     ];
@@ -256,7 +279,7 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
 
   return (
     <Box flexDirection="column" width={layout.cols} height={size.rows}>
-      <Header host={host} width={layout.cols} managedCount={managedNames.size} pm2Count={managedDefs.filter(p => p.source === 'pm2').length} />
+      <Header host={host} width={layout.cols} managedCount={managedNames.size} externalCount={managedDefs.filter(p => p.source && p.source !== 'metwatch').length} />
 
       <Box flexDirection="row" height={layout.top.height} flexShrink={0}>
         <CpuPanel width={layout.top.cpu} height={layout.top.height} />
@@ -293,10 +316,12 @@ export function App({ config, launcher, logManager, host, onQuit, panelVisibilit
           active={normal && !detail && effectiveFocus === 'processes'}
           filter={filter}
           findManaged={findManaged}
-          hasManaged={managedNames.size > 0}
+          getManaged={getManaged}
           onKillRequest={onKillRequest}
           onOpen={onOpen}
           onFlash={showFlash}
+          onRemoveRequest={onRemoveRequest}
+          onSelectApp={setSelectedApp}
         />
       )}
 

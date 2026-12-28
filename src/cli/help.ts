@@ -13,12 +13,13 @@ Dashboards:
   web                      Open the web dashboard (local, or --remote with sign-in)
   start <file>             Run a script as a managed process (TUI, or --detach)
 
-Managed processes (MetWatch's own, and PM2 apps as pm2:<name>):
+Managed processes (MetWatch's own, PM2 apps as pm2:<name>, containers as docker:<name>):
   list                     Show managed processes
   logs <name|all>          Print or follow logs
   stop <name|all>          Stop managed process(es)
   restart <name|all>       Restart managed process(es)
   reload <name>            Zero-downtime reload (PM2 cluster apps)
+  remove <name>            Stop a process and take it off the list
   wait <name>              Wait until a process is ready (log line / port)
   history <name>           CPU / memory history (last 24h, per minute)
   events [name]            Lifecycle events and alerts
@@ -47,9 +48,13 @@ Examples:
   mw logs api --since 5m --grep error --json
   mw snapshot --json --top 5
   mw logs pm2:web --grep error        PM2 apps work without a MetWatch instance
+  mw restart docker:api               Containers are managed the same way
 
-PM2: apps of a running PM2 daemon appear automatically as pm2:<name>.
-     "all" targets MetWatch processes; "pm2:all" targets every PM2 app.
+PM2:    apps of a running PM2 daemon appear automatically as pm2:<name>.
+Docker: containers of a reachable engine appear as docker:<name>.
+        "all" targets MetWatch processes only; "pm2:all" and "docker:all"
+        target every PM2 app / container. MetWatch never creates or deletes
+        them, and never removes a container.
 `;
 
 export const HELP_MONITOR = `\
@@ -83,6 +88,13 @@ Options:
   --env KEY=VALUE     Set an environment variable (repeatable)
   --inspect           Enable the Runtime panel (heap, event-loop lag) for
                       Node/Bun scripts. Opens a debugger port on localhost.
+  --cron <expr>       Restart on a schedule, e.g. "0 4 * * *" (local time;
+                      six fields put seconds first). A stopped process is
+                      left alone.
+  --watch [path]      Restart when files change (repeatable). No value
+                      watches the working directory. node_modules, .git,
+                      dist, dotfiles and *.log are always ignored.
+  --watch-ignore <g>  Extra glob to ignore while watching (repeatable)
   --detach, -d        Run in the background daemon instead of the dashboard
   --json              With --detach: print the started process as JSON
 
@@ -90,15 +102,18 @@ Examples:
   mw start server.ts
   mw start app.py --name api --no-restart
   mw start worker.js --cwd ./workers --env PORT=4000 --detach
+  mw start server.ts --watch src --watch-ignore "**/*.test.ts" --detach
+  mw start report.ts --cron "0 4 * * *" --detach
 `;
 
 export const HELP_LIST = `\
 Usage:
   mw list [--json]
 
-Show managed processes: MetWatch's own (from the running instance) and PM2
-apps as pm2:<name> (from the instance, or straight from PM2). Without a running
-instance, processes defined in metwatch.config.json are listed as stopped.
+Show managed processes: MetWatch's own (from the running instance), PM2 apps
+as pm2:<name> and Docker containers as docker:<name> (from the instance, or
+straight from PM2 / the engine). Without a running instance, processes defined
+in metwatch.config.json are listed as stopped.
 `;
 
 export const HELP_LOGS = `\
@@ -144,6 +159,18 @@ in fork mode and MetWatch processes are restarted instead.
 
 Examples:
   mw reload pm2:web
+`;
+
+export const HELP_REMOVE = `\
+Usage:
+  mw remove <name> [--json]      (also: mw delete)
+
+Stop a MetWatch process and take it off the list, including the list saved
+with \`mw save\`. Files, logs and history are kept. A process defined in
+metwatch.config.json comes back the next time MetWatch starts, until you delete
+it there.
+
+PM2 apps and containers are not removed: use \`pm2 delete\` or \`docker rm\`.
 `;
 
 export const HELP_HISTORY = `\
@@ -233,11 +260,16 @@ Usage:
   mw user passwd <name>
   mw user role <name> <admin|viewer>
   mw user remove <name>
+  mw user 2fa <name> [--disable]
 
 Accounts for remote access to the web dashboard (--remote). Admins can do
 everything; viewers can look at metrics, processes, logs and events but not
 change anything. The first user is an admin; later ones default to viewer.
 Passwords (10+ characters) are asked for without echo, or read from stdin.
+
+"mw user 2fa" turns on two-factor sign-in: it prints an otpauth:// URI for an
+authenticator app (shown once), and sign-ins then ask for the 6-digit code.
+Run it again with --disable on this machine if the phone is lost.
 
 Changes apply to a running daemon right away. Removing a user also removes
 their tokens and ends their sessions.
@@ -369,6 +401,8 @@ export const COMMAND_HELP: Record<string, string> = {
   token:    HELP_TOKEN,
   startup:  HELP_STARTUP,
   reload:   HELP_RELOAD,
+  remove:   HELP_REMOVE,
+  delete:   HELP_REMOVE,
   history:  HELP_HISTORY,
   events:   HELP_EVENTS,
   monitor:  HELP_MONITOR,

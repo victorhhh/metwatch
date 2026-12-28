@@ -15,15 +15,23 @@ import { createRequestHandler } from './request-handler.ts';
 import { collectSnapshot } from './snapshot.ts';
 import { setLocalFallback, type IpcStream, type LocalHandler } from './ipc-client.ts';
 import { createPm2Source, type Pm2SourceHandle } from '../integrations/pm2/source.ts';
+import { createDockerSource, type DockerSourceHandle } from '../integrations/docker/source.ts';
 
-let pending: Promise<{ handler: LocalHandler; pm2: Pm2SourceHandle | null }> | null = null;
+interface Backend { handler: LocalHandler; pm2: Pm2SourceHandle | null; docker: DockerSourceHandle | null }
 
-async function create(): Promise<{ handler: LocalHandler; pm2: Pm2SourceHandle | null }> {
+let pending: Promise<Backend> | null = null;
+
+async function create(): Promise<Backend> {
   const { config } = loadConfig();
   const pm2 = config.integrations.pm2 ? createPm2Source({ pollMs: 30_000, retryMs: 60 * 60_000 }) : null;
+  // Short-lived commands only need a snapshot: no log following, no polling loop.
+  const docker = config.integrations.docker
+    ? createDockerSource({ pollMs: 30_000, retryMs: 60 * 60_000, followLogs: false })
+    : null;
   await pm2?.start();
+  await docker?.start();
 
-  const registry = createRegistry(createLauncher([]), pm2);
+  const registry = createRegistry(createLauncher([]), [pm2, docker]);
   const handle = createRequestHandler({
     registry,
     logManager: null,
@@ -59,7 +67,7 @@ async function create(): Promise<{ handler: LocalHandler; pm2: Pm2SourceHandle |
     const stream: IpcStream = { done, close: finish };
     return stream;
   };
-  return { handler, pm2 };
+  return { handler, pm2, docker };
 }
 
 export function enableLocalBackend(): void {
@@ -72,7 +80,8 @@ export function enableLocalBackend(): void {
 export async function disposeLocalBackend(): Promise<void> {
   setLocalFallback(null);
   if (!pending) return;
-  const { pm2 } = await pending;
+  const { pm2, docker } = await pending;
   pm2?.stop();
+  docker?.stop();
   pending = null;
 }

@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Charts — terminal marks built from block glyphs.
 //
-//   Meter        ██████░░░░   usage bar, status-colored (value shown beside it)
+//   Meter        ━━━━━━────   usage bar, status-colored (value shown beside it)
 //   sparkString  ▁▂▅▇▅▂▁      single-row history
 //   AreaChart    multi-row history growing up from a baseline
 //   MirrorChart  two series on one scale: one grows up, the other down
@@ -22,12 +22,16 @@ export function meterCells(percent: number, width: number): number {
   return Math.round((p / 100) * Math.max(0, width));
 }
 
+/**
+ * Lines rather than full blocks: a full block fills its whole cell, so the bars
+ * of neighbouring rows used to run into one another.
+ */
 export function Meter({ percent, width, color }: { percent: number; width: number; color?: InkColor }): React.ReactElement {
   const filled = meterCells(percent, width);
   return (
     <Text>
-      <Text color={color ?? statusColor(percent)}>{'█'.repeat(filled)}</Text>
-      <Text color={MUTED}>{'░'.repeat(Math.max(0, width - filled))}</Text>
+      <Text color={color ?? statusColor(percent)}>{'━'.repeat(filled)}</Text>
+      <Text color={MUTED}>{'─'.repeat(Math.max(0, width - filled))}</Text>
     </Text>
   );
 }

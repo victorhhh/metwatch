@@ -10,20 +10,26 @@
 // ---------------------------------------------------------------------------
 
 import os from 'os';
+import { join } from 'path';
+import { dataDir } from '../utils/paths.ts';
 import { bus } from './event-bus.ts';
 import { createLauncher } from './launcher.ts';
 import { createLogManager, type LogManagerHandle } from './log-manager.ts';
 import { createRuntimeManager, extractInspectorUrl, type RuntimeManagerHandle } from './runtime-manager.ts';
 import { createRegistry, type RegistryHandle } from './registry.ts';
+import { createScheduler } from './schedule.ts';
+import { createLogFiles, type LogFilesHandle } from './log-files.ts';
 import { createMonitor, type MonitorHandle, type MonitorStore } from './monitor.ts';
 import { createHistoryStore } from './history-db.ts';
-import { mergeDefs } from './saved.ts';
+import { forgetSavedProcess, mergeDefs } from './saved.ts';
+import { loadConfig } from './config.ts';
 import { startIpcServer, type IpcServerHandle } from './ipc-server.ts';
 import { removeRuntimeMetrics } from './state-manager.ts';
 import { collectSnapshot } from './snapshot.ts';
 import { PROTOCOL_VERSION, type InstanceInfo, type IpcRequest, type IpcResponse } from './ipc.ts';
 import { createRequestHandler, type RequestHandlerDeps } from './request-handler.ts';
 import { createPm2Source } from '../integrations/pm2/source.ts';
+import { createDockerSource } from '../integrations/docker/source.ts';
 import type { ResolvedConfig } from '../types/config.types.ts';
 import type { ManagedProcessDef } from '../types/managed-process.types.ts';
 
@@ -82,7 +88,24 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
         emitHistoryLines: Math.min(200, config.logScrollback),
       })
     : null;
-  const registry  = createRegistry(launcher, pm2);
+  const docker = config.integrations.docker
+    ? createDockerSource({
+        pollMs: opts.mode === 'tui' ? 10_000 : 30_000,
+        emitHistoryLines: Math.min(200, config.logScrollback),
+      })
+    : null;
+  const registry  = createRegistry(launcher, [pm2, docker]);
+  // Scheduled and file-triggered restarts for MetWatch's own processes.
+  const scheduler = createScheduler({ launcher: registry });
+  // Output kept on disk, so logs survive a restart of MetWatch itself.
+  let logFiles: LogFilesHandle | null = null;
+  if (config.logFiles.enabled) {
+    try {
+      logFiles = createLogFiles(config.logFiles, config.logFiles.dir ?? join(dataDir(), 'logs'));
+    } catch (err) {
+      bus.emit('app:error', { source: 'log-files', error: err instanceof Error ? err : new Error(String(err)) });
+    }
+  }
   const store     = opts.store === undefined
     ? createHistoryStore(opts.retentionDays !== undefined ? { retentionDays: opts.retentionDays } : {})
     : opts.store;
@@ -104,18 +127,32 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
   };
   unsubs.push(bus.on('managed:stopped', forget));
   unsubs.push(bus.on('managed:crashed', forget));
+  unsubs.push(bus.on('managed:removed', forget));
+
+  // The terminal dashboard asks for removals over the bus; answer in its footer.
+  unsubs.push(bus.on('managed:remove:requested', ({ id }) => {
+    void request({ type: 'remove', name: id }).then(([res]) => {
+      if (res?.type === 'ok') bus.emit('ui:notice', { text: res.message, tone: 'success' });
+      if (res?.type === 'error') bus.emit('ui:notice', { text: res.message, tone: 'error' });
+    });
+  }));
 
   monitor.start();
   launcher.startAll();
-  // Connects if a PM2 daemon is reachable, otherwise keeps retrying quietly.
+  // Connect if PM2 / the Docker engine are reachable, otherwise keep retrying quietly.
   await pm2?.start();
+  await docker?.start();
 
   let web: WebInfo | null = null;
   const configDir = process.cwd();
+  // Removed at runtime: no longer offered as "configured" unless the config file defines them.
+  const removed = new Set<string>();
+  const inConfig = (name: string): boolean => loadConfig(configDir).config.managedProcesses.some(d => d.name === name);
   const deps: RequestHandlerDeps = {
     registry,
     logManager,
     monitor,
+    logFiles,
     onShutdown: opts.onShutdown,
     info: () => ({
       mode: opts.mode,
@@ -130,7 +167,13 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
     snapshot: (top) => collectSnapshot({ top, managed: registry.getAll() }),
     host: {
       configDir,
-      configured: () => mergeDefs(opts.defs, opts.known ?? []),
+      configured: () => mergeDefs(opts.defs, opts.known ?? []).filter(d => !removed.has(d.name)),
+      forget: (name) => {
+        forgetSavedProcess(name);
+        const stays = inConfig(name);
+        if (!stays) removed.add(name);
+        return { inConfig: stays };
+      },
       webLink: () => (web ? { url: web.url, urls: web.urls, remote: web.remote, fingerprint: web.fingerprint } : null),
     },
   };
@@ -167,7 +210,10 @@ export async function createHost(opts: HostOptions): Promise<HostHandle> {
       ipc?.close();
       monitor.stop();
       runtimeManager.stop();
+      scheduler.stop();
+      void logFiles?.close();
       pm2?.stop();
+      docker?.stop();
       registry.stopAll();
       logManager.destroy();
       for (const u of unsubs) u();

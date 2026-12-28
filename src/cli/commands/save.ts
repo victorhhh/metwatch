@@ -7,7 +7,7 @@ import { HELP_SAVE } from '../help.ts';
 import { fail, parseCommandArgs, printJson } from '../output.ts';
 import { requestOne } from '../../core/ipc-client.ts';
 import { saveProcesses, savedProcessesPath } from '../../core/saved.ts';
-import { isPm2Name } from '../../types/managed-process.types.ts';
+import { isExternalName } from '../../types/managed-process.types.ts';
 
 export async function runSave(argv: string[]): Promise<void> {
   const { values } = parseCommandArgs(argv, { json: { type: 'boolean' } }, HELP_SAVE);
@@ -22,7 +22,7 @@ export async function runSave(argv: string[]): Promise<void> {
     fail(err instanceof Error ? err.message : String(err), { json });
   }
 
-  const pm2Count = processes.filter(p => isPm2Name(p.name)).length;
+  const externalCount = processes.filter(p => isExternalName(p.name)).length;
   let defs;
   try {
     defs = saveProcesses(processes);
@@ -30,9 +30,9 @@ export async function runSave(argv: string[]): Promise<void> {
     fail(`could not write ${savedProcessesPath()}: ${err instanceof Error ? err.message : String(err)}`, { json });
   }
 
-  if (json) return printJson({ saved: defs.map(d => d.name), file: savedProcessesPath(), pm2Skipped: pm2Count });
+  if (json) return printJson({ saved: defs.map(d => d.name), file: savedProcessesPath(), externalSkipped: externalCount });
   console.log(`[MetWatch] Saved ${defs.length} process(es)${defs.length > 0 ? `: ${defs.map(d => d.name).join(', ')}` : ''}`);
   console.log(`[MetWatch] File: ${savedProcessesPath()}`);
-  if (pm2Count > 0) console.log('[MetWatch] PM2 apps are not included; save them with `pm2 save`.');
+  if (externalCount > 0) console.log('[MetWatch] PM2 apps and containers are not included; they are restored by PM2 / Docker themselves.');
   console.log('[MetWatch] They start again with `mw daemon start --resurrect` or at sign-in after `mw startup`.');
 }

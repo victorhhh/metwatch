@@ -17,7 +17,7 @@ import React, { useState, useEffect } from 'react';
 import { Text } from 'ink';
 import { bus } from '../../core/event-bus.ts';
 import { getAllRuntimeMetrics, getProcesses } from '../../core/state-manager.ts';
-import type { ManagedProcess } from '../../types/managed-process.types.ts';
+import { baseName, sourceTag, type ManagedProcess } from '../../types/managed-process.types.ts';
 import { fitEnd, formatBytesCompact, formatUptime, padStartTo } from '../../utils/formatters.ts';
 import { ACCENT, MUTED, lagColor, type InkColor } from '../theme.ts';
 import { Panel, innerWidth, innerHeight } from '../components/panel.tsx';
@@ -46,6 +46,8 @@ const BASE: Column[] = [
   { key: 'uptime', label: 'UPTIME', width: 7,  priority: 2 },
   { key: 'rst',    label: 'RST',    width: 3,  priority: 3 },
 ];
+/** Below this the source tag is dropped so the name stays readable. */
+const MIN_TAGGED_NAME = 14;
 const HEAP_TEXT_W = 11;
 const LAG_W = 6;
 
@@ -61,6 +63,7 @@ export const RuntimePanel = React.memo(function RuntimePanel({ width, height, ge
       bus.on('managed:stopped', refresh),
       bus.on('managed:crashed', refresh),
       bus.on('managed:restarted', refresh),
+      bus.on('managed:removed', refresh),
     ];
     return () => { for (const u of unsubs) u(); };
   }, []);
@@ -117,9 +120,11 @@ export const RuntimePanel = React.memo(function RuntimePanel({ width, height, ge
 
   const running = managed.filter(p => p.status === 'running').length;
   const pm2Count = managed.filter(p => p.source === 'pm2').length;
+  const dockerCount = managed.filter(p => p.source === 'docker').length;
   const info = [
     `${running} running`,
     pm2Count > 0 ? `${pm2Count} pm2` : null,
+    dockerCount > 0 ? `${dockerCount} docker` : null,
     hasRuntime ? `${withRuntime} with runtime` : null,
   ].filter(Boolean).join(' · ');
   const rows = Math.max(0, h - 1);
@@ -132,7 +137,7 @@ export const RuntimePanel = React.memo(function RuntimePanel({ width, height, ge
         <>
           <Text color={MUTED} wrap="truncate">No managed processes.</Text>
           <Text color={MUTED} wrap="truncate">{'Start one with: mw start <file> [--detach]'}</Text>
-          <Text color={MUTED} wrap="truncate">PM2 apps appear here automatically.</Text>
+          <Text color={MUTED} wrap="truncate">PM2 apps and Docker containers appear here automatically.</Text>
         </>
       ) : (
         <>
@@ -141,10 +146,11 @@ export const RuntimePanel = React.memo(function RuntimePanel({ width, height, ge
             const usage = usageOf(p);
             const rt = runtimeOf(p);
             const badge = BADGE[p.status];
-            // PM2 apps: show the app name with a dim "pm2" tag instead of the long prefix.
-            const isPm2 = p.source === 'pm2';
-            const baseName = isPm2 ? p.name.slice('pm2:'.length) : p.name;
-            const label = (p.instances ?? 1) > 1 ? `${baseName} ×${p.instances}` : baseName;
+            // PM2 apps and containers: the app name with a dim source tag
+            // instead of the long prefix.
+            const tag = sourceTag(p.source);
+            const short = baseName(p.name);
+            const label = (p.instances ?? 1) > 1 ? `${short} ×${p.instances}` : short;
             const heapKnown = rt !== null && rt.heapTotal > 0;
             const heapPct = rt && heapKnown ? (rt.heapUsed / rt.heapTotal) * 100 : 0;
             return (
@@ -153,9 +159,11 @@ export const RuntimePanel = React.memo(function RuntimePanel({ width, height, ge
                   const sep = i > 0 ? ' ' : '';
                   switch (c.key) {
                     case 'name':
-                      if (isPm2) {
-                        const nameW = c.width - 2 - 4; // badge + space, " pm2"
-                        return <Text key={c.key}><Text color={badge.color}>{badge.glyph}</Text> <Text bold>{fitEnd(label, nameW)}</Text><Text color={MUTED}> pm2</Text></Text>;
+                      // The tag is dropped in a narrow panel: the name matters more,
+                      // and the panel header already counts each source.
+                      if (tag && c.width - 2 - (tag.length + 1) >= MIN_TAGGED_NAME) {
+                        const nameW = c.width - 2 - (tag.length + 1); // badge + space, " <tag>"
+                        return <Text key={c.key}><Text color={badge.color}>{badge.glyph}</Text> <Text bold>{fitEnd(label, nameW)}</Text><Text color={MUTED}> {tag}</Text></Text>;
                       }
                       return <Text key={c.key}><Text color={badge.color}>{badge.glyph}</Text> <Text bold>{fitEnd(label, c.width - 2)}</Text></Text>;
                     case 'pid':

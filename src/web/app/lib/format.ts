@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import type { ManagedProcess } from '../../protocol.ts';
+import { baseName } from '../../../types/managed-process.types.ts';
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 
@@ -51,9 +52,9 @@ export function relative(ts: number, now = Date.now()): string {
   return new Date(ts).toLocaleDateString();
 }
 
-/** "pm2:web" → "web" for display next to a source badge. */
+/** "pm2:web" / "docker:db" → "web" / "db" for display next to a source badge. */
 export function displayName(p: Pick<ManagedProcess, 'name' | 'source'>): string {
-  return p.source === 'pm2' ? p.name.slice('pm2:'.length) : p.name;
+  return baseName(p.name);
 }
 
 /** Status tone for load levels (paired with a number everywhere). */

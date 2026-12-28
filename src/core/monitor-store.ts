@@ -7,7 +7,7 @@ import type { MonitorState } from './monitor.ts';
 import type { HistoryPoint, MonitorEvent } from '../types/monitor.types.ts';
 
 const VERSION = 1;
-const EVENT_KINDS = new Set<MonitorEvent['kind']>(['started', 'stopped', 'crashed', 'restarted', 'alert']);
+const EVENT_KINDS = new Set<MonitorEvent['kind']>(['started', 'stopped', 'crashed', 'restarted', 'removed', 'alert']);
 
 type Tuple = [number, number | null, number | null];
 

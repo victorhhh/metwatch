@@ -96,11 +96,11 @@ describe('server ↔ client', () => {
       : { ok: true as const, process: { ...proc, ...def, pid: 999 } },
   } as unknown as LauncherHandle;
   const lines: LogLine[] = [1, 2, 3].map(n => ({ id: 'api', stream: 'stdout', line: `line ${n}`, timestamp: n }));
-  const logManager = { getLines: () => lines, getAllLines: () => lines } as unknown as LogManagerHandle;
+  const logManager = { getLines: (id: string) => (id === 'api' ? lines : []), getAllLines: () => lines } as unknown as LogManagerHandle;
   const info: InstanceInfo = { mode: 'daemon', pid: 42, version: 'test', protocol: 2, cwd: '/tmp', startedAt: 0 };
   let shutdowns = 0;
 
-  const registry = createRegistry(launcher, null);
+  const registry = createRegistry(launcher, []);
   const start = (withShutdown = true): Promise<IpcServerHandle | null> => startIpcServer({
     registry, logManager, monitor: null, endpoint,
     info: () => info,
@@ -135,6 +135,8 @@ describe('server ↔ client', () => {
     expect(logs.map(m => (m.type === 'log' ? m.line.line : m.type))).toEqual(['line 2', 'line 3', 'end']);
     const filtered = await request({ type: 'logs', name: 'all', lines: 10, follow: false, since: 2, grep: 'LINE [13]' });
     expect(filtered.map(m => (m.type === 'log' ? m.line.line : m.type))).toEqual(['line 3', 'end']);
+    const windowed = await request({ type: 'logs', name: 'api', lines: 10, follow: false, since: 1, until: 2 });
+    expect(windowed.map(m => (m.type === 'log' ? m.line.line : m.type))).toEqual(['line 1', 'line 2', 'end']);
     expect((await request({ type: 'logs', name: 'api', lines: 5, follow: false, grep: '(' }))[0]?.type).toBe('error');
     expect((await request({ type: 'logs', name: 'nope', lines: 5, follow: false }))[0]?.type).toBe('error');
   });

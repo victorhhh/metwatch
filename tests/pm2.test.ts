@@ -272,7 +272,7 @@ describe('PM2 source against a fake daemon', () => {
     ]);
     source = createPm2Source({ pollMs: 60_000, retryMs: 60_000, endpoints: fake.endpoints });
     await source.start();
-    const registry = createRegistry(createLauncher([]), source);
+    const registry = createRegistry(createLauncher([]), [source]);
     const handle = createRequestHandler({
       registry, logManager: null, monitor: null, info: null,
       snapshot: async () => ({}) as Snapshot,
@@ -303,7 +303,7 @@ describe('PM2 source against a fake daemon', () => {
     fake = await startFakePm2([pm2Proc({ pmId: 0, name: 'web', pid: 800 })]);
     source = createPm2Source({ pollMs: 60_000, retryMs: 60_000, endpoints: fake.endpoints });
     await source.start();
-    const registry = createRegistry(createLauncher([]), source);
+    const registry = createRegistry(createLauncher([]), [source]);
     expect(registry.start({ name: 'pm2:evil', command: 'node', args: [], autoRestart: true })).toMatchObject({ ok: false });
     registry.stopAll();
     await Bun.sleep(50);

@@ -46,9 +46,13 @@ function oid(dotted: string): Buffer {
   return tlv(0x06, Buffer.from(out));
 }
 
-function integer(bytes: Buffer): Buffer {
-  // Positive: prepend 0x00 when the high bit is set.
-  return tlv(0x02, bytes[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), bytes]) : bytes);
+/** Positive DER integer in its shortest form, the only one parsers accept. Exported for tests. */
+export function integer(bytes: Buffer): Buffer {
+  let start = 0;
+  while (start < bytes.length - 1 && bytes[start] === 0) start++;
+  const value = bytes.subarray(start);
+  // A set high bit would read as negative: prepend 0x00.
+  return tlv(0x02, value[0]! & 0x80 ? Buffer.concat([Buffer.from([0]), value]) : value);
 }
 
 function time(d: Date): Buffer {
@@ -146,7 +150,7 @@ export interface TlsMaterial {
   key: string;
   fingerprint: string;
   /** Where it came from, for messages */
-  source: 'generated' | 'self-signed' | 'configured';
+  source: 'generated' | 'self-signed' | 'configured' | 'acme' | 'acme-cached';
   certPath: string;
 }
 

@@ -15,6 +15,7 @@
 // ---------------------------------------------------------------------------
 
 import { basename, extname, resolve } from 'path';
+import { cronError } from '../../core/schedule.ts';
 import { HELP_START } from '../help.ts';
 import { EXIT_USAGE, fail, parseCommandArgs, printJson } from '../output.ts';
 import { isInteractive } from './monitor.ts';
@@ -45,6 +46,9 @@ export async function runStart(argv: string[]): Promise<void> {
     cwd:          { type: 'string' },
     env:          { type: 'string', multiple: true },
     inspect:      { type: 'boolean' },
+    cron:         { type: 'string' },
+    watch:        { type: 'string', multiple: true },
+    'watch-ignore': { type: 'string', multiple: true },
     detach:       { type: 'boolean', short: 'd' },
     json:         { type: 'boolean' },
   }, HELP_START);
@@ -73,6 +77,15 @@ export async function runStart(argv: string[]): Promise<void> {
     inspect:     values.inspect === true,
   };
   if (Object.keys(env).length > 0) def.env = env;
+  if (values.cron !== undefined) {
+    const problem = cronError(values.cron);
+    if (problem) fail(`--cron is not a valid expression: ${problem}`, { json, code: EXIT_USAGE });
+    def.cron = values.cron;
+  }
+  // `--watch` with no value watches the working directory.
+  const watch = values.watch ?? [];
+  if (watch.length > 0) def.watch = watch.every(p => p === '') ? true : watch.filter(p => p !== '');
+  if (values['watch-ignore']) def.watchIgnore = values['watch-ignore'];
 
   if (values.detach) {
     const { ensureInstance } = await import('../../core/daemon.ts');

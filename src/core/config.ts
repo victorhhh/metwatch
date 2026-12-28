@@ -15,13 +15,17 @@ import {
   MIN_REFRESH_INTERVAL_MS,
   type AlertsConfig,
   type AlertWebhook,
+  type AlertEmailConfig,
   type IntegrationsConfig,
   type WebConfig,
+  type AcmeConfig,
   type HistoryConfig,
+  type LogFilesConfig,
   type ResolvedConfig,
   type WatchedProcess,
   type PanelVisibility,
 } from '../types/config.types.ts';
+import { cronError } from './schedule.ts';
 import type { ManagedProcessDef } from '../types/managed-process.types.ts';
 import type { PanelName } from './event-bus.ts';
 
@@ -67,7 +71,7 @@ function parseWatched(v: unknown, warnings: string[]): WatchedProcess[] | null {
 export function parseManagedProcessDef(item: unknown, where = 'process'): { def: ManagedProcessDef } | { error: string } {
   if (!isRecord(item)) return { error: `${where} must be an object` };
 
-  const { name, command, args, autoRestart, cwd, env, inspect } = item;
+  const { name, command, args, autoRestart, cwd, env, inspect, cron, watch, watchIgnore } = item;
   if (typeof name !== 'string' || name === '')       return { error: `${where} needs a non-empty "name"` };
   if (name.length > 64 || /[\u0000-\u001f]/.test(name)) return { error: `${where}.name must be at most 64 printable characters` };
   if (typeof command !== 'string' || command === '') return { error: `${where} needs a non-empty "command"` };
@@ -80,6 +84,18 @@ export function parseManagedProcessDef(item: unknown, where = 'process'): { def:
   if (cwd !== undefined && typeof cwd !== 'string')         return { error: `${where}.cwd must be a string` };
   if (autoRestart !== undefined && typeof autoRestart !== 'boolean') return { error: `${where}.autoRestart must be a boolean` };
   if (inspect !== undefined && typeof inspect !== 'boolean')         return { error: `${where}.inspect must be a boolean` };
+  if (cron !== undefined) {
+    if (typeof cron !== 'string' || cron.trim() === '') return { error: `${where}.cron must be a cron expression` };
+    const problem = cronError(cron);
+    if (problem) return { error: `${where}.cron is invalid: ${problem}` };
+  }
+  if (watch !== undefined && typeof watch !== 'boolean'
+      && !(Array.isArray(watch) && watch.every(x => typeof x === 'string' && x !== ''))) {
+    return { error: `${where}.watch must be true or an array of paths` };
+  }
+  if (watchIgnore !== undefined && !(Array.isArray(watchIgnore) && watchIgnore.every(x => typeof x === 'string'))) {
+    return { error: `${where}.watchIgnore must be an array of strings` };
+  }
 
   const def: ManagedProcessDef = {
     name,
@@ -90,6 +106,9 @@ export function parseManagedProcessDef(item: unknown, where = 'process'): { def:
   if (typeof cwd === 'string') def.cwd = resolve(cwd);
   if (env !== undefined)       def.env = env as Record<string, string>;
   if (inspect !== undefined)   def.inspect = inspect;
+  if (typeof cron === 'string') def.cron = cron.trim();
+  if (watch !== undefined)      def.watch = watch as boolean | string[];
+  if (watchIgnore !== undefined) def.watchIgnore = watchIgnore as string[];
   return { def };
 }
 
@@ -124,6 +143,67 @@ function parsePanels(v: unknown, warnings: string[]): PanelVisibility | null {
 /** Numeric chat id (negative for groups/channels) or a public @channelname. */
 const TELEGRAM_CHAT_ID = /^(-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/;
 
+/** Deliberately loose: an address is whatever has one @ and no spaces. */
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** One address, or "Name <addr@example.com>". */
+function emailAddress(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const bare = value.match(/<([^>]+)>\s*$/)?.[1] ?? value;
+  return EMAIL.test(bare.trim()) ? value.trim() : null;
+}
+
+function parseAlertEmail(v: unknown, warnings: string[]): AlertEmailConfig | null {
+  if (v === null || v === undefined) return null;
+  if (!isRecord(v)) {
+    warnings.push('alerts.email must be an object or null');
+    return null;
+  }
+  const { to, from, host, port, secure, user, pass } = v;
+  const recipients = (Array.isArray(to) ? to : [to]).map(emailAddress).filter((x): x is string => x !== null);
+  if (recipients.length === 0) {
+    warnings.push('alerts.email.to must be one or more email addresses');
+    return null;
+  }
+  const sender = emailAddress(from);
+  if (!sender) {
+    warnings.push('alerts.email.from must be an email address');
+    return null;
+  }
+  if (typeof host !== 'string' || host.trim() === '') {
+    warnings.push('alerts.email.host must be an SMTP host');
+    return null;
+  }
+  const out: AlertEmailConfig = {
+    to: recipients,
+    from: sender,
+    host: host.trim(),
+    port: 587,
+    secure: false,
+  };
+  if (port !== undefined) {
+    if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535) out.port = port;
+    else warnings.push('alerts.email.port must be a port number');
+  } else if (secure === true) {
+    out.port = 465;
+  }
+  if (secure !== undefined) {
+    if (typeof secure === 'boolean') out.secure = secure;
+    else warnings.push('alerts.email.secure must be a boolean');
+  } else {
+    out.secure = out.port === 465;
+  }
+  if (user !== undefined) {
+    if (typeof user === 'string' && user !== '') out.user = user;
+    else warnings.push('alerts.email.user must be a string');
+  }
+  if (pass !== undefined) {
+    if (typeof pass === 'string') out.pass = pass;
+    else warnings.push('alerts.email.pass must be a string');
+  }
+  return out;
+}
+
 function parseAlerts(v: unknown, warnings: string[]): AlertsConfig {
   const out: AlertsConfig = {
     ...DEFAULT_CONFIG.alerts,
@@ -134,7 +214,9 @@ function parseAlerts(v: unknown, warnings: string[]): AlertsConfig {
     warnings.push('alerts must be an object');
     return out;
   }
-  const { webhooks, crash, restartLoop, memoryMB, cooldownSec } = v;
+  const { webhooks, crash, restartLoop, memoryMB, cooldownSec, email } = v;
+
+  if (email !== undefined) out.email = parseAlertEmail(email, warnings);
 
   if (webhooks !== undefined) {
     if (!Array.isArray(webhooks)) {
@@ -227,9 +309,44 @@ function parseIntegrations(v: unknown, warnings: string[]): IntegrationsConfig {
     warnings.push('integrations must be an object');
     return out;
   }
-  if (v['pm2'] !== undefined) {
-    if (typeof v['pm2'] === 'boolean') out.pm2 = v['pm2'];
-    else warnings.push('integrations.pm2 must be a boolean');
+  for (const key of ['pm2', 'docker'] as const) {
+    if (v[key] === undefined) continue;
+    if (typeof v[key] === 'boolean') out[key] = v[key];
+    else warnings.push(`integrations.${key} must be a boolean`);
+  }
+  return out;
+}
+
+/** A hostname a certificate can cover: letters, digits, dashes and dots. */
+const DOMAIN = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/i;
+
+function parseAcme(v: unknown, warnings: string[]): AcmeConfig | null {
+  if (v === null || v === undefined) return null;
+  if (!isRecord(v)) {
+    warnings.push('web.acme must be an object or null');
+    return null;
+  }
+  const { domains, email, directory, httpPort } = v;
+  const list = (Array.isArray(domains) ? domains : [domains])
+    .filter((d): d is string => typeof d === 'string' && DOMAIN.test(d.trim()))
+    .map(d => d.trim().toLowerCase());
+  if (list.length === 0) {
+    warnings.push('web.acme.domains must be one or more public domain names');
+    return null;
+  }
+  if (typeof email !== 'string' || !email.includes('@')) {
+    warnings.push('web.acme.email must be an email address (the CA sends expiry warnings there)');
+    return null;
+  }
+  const out: AcmeConfig = { domains: list, email: email.trim(), directory: 'letsencrypt', httpPort: 80 };
+  if (directory !== undefined) {
+    if (directory === 'letsencrypt' || directory === 'staging') out.directory = directory;
+    else if (typeof directory === 'string' && directory.startsWith('https://')) out.directory = directory;
+    else warnings.push('web.acme.directory must be "letsencrypt", "staging" or an https:// directory URL');
+  }
+  if (httpPort !== undefined) {
+    if (typeof httpPort === 'number' && Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535) out.httpPort = httpPort;
+    else warnings.push('web.acme.httpPort must be a port number');
   }
   return out;
 }
@@ -240,7 +357,9 @@ function parseWeb(v: unknown, warnings: string[]): WebConfig {
     warnings.push('web must be an object');
     return out;
   }
-  const { enabled, port, allowExec, remote, listen, https, tls, trustProxy } = v;
+  const { enabled, port, allowExec, remote, listen, https, tls, trustProxy, acme } = v;
+
+  if (acme !== undefined) out.acme = parseAcme(acme, warnings);
   for (const [name, value] of [['remote', remote], ['https', https], ['trustProxy', trustProxy]] as const) {
     if (value === undefined) continue;
     if (typeof value === 'boolean') out[name] = value;
@@ -283,6 +402,37 @@ function parseHistory(v: unknown, warnings: string[]): HistoryConfig {
   return out;
 }
 
+/** Size limits rotating-file-stream understands: 10B / 10K / 10M / 10G. */
+const SIZE = /^\d+[BKMG]$/;
+
+function parseLogFiles(v: unknown, warnings: string[]): LogFilesConfig {
+  const out: LogFilesConfig = { ...DEFAULT_CONFIG.logFiles };
+  if (!isRecord(v)) {
+    warnings.push('logFiles must be an object');
+    return out;
+  }
+  const { enabled, dir, maxSize, maxFiles, compress } = v;
+  for (const [name, value] of [['enabled', enabled], ['compress', compress]] as const) {
+    if (value === undefined) continue;
+    if (typeof value === 'boolean') out[name] = value;
+    else warnings.push(`logFiles.${name} must be a boolean`);
+  }
+  if (dir !== undefined) {
+    if (typeof dir === 'string' && dir !== '') out.dir = resolve(dir);
+    else if (dir === null) out.dir = null;
+    else warnings.push('logFiles.dir must be a path or null');
+  }
+  if (maxSize !== undefined) {
+    if (typeof maxSize === 'string' && SIZE.test(maxSize)) out.maxSize = maxSize;
+    else warnings.push('logFiles.maxSize must be a size like "10M"');
+  }
+  if (maxFiles !== undefined) {
+    if (typeof maxFiles === 'number' && Number.isInteger(maxFiles) && maxFiles >= 0 && maxFiles <= 100) out.maxFiles = maxFiles;
+    else warnings.push('logFiles.maxFiles must be an integer between 0 and 100');
+  }
+  return out;
+}
+
 function defaultConfig(): ResolvedConfig {
   return {
     ...DEFAULT_CONFIG,
@@ -291,6 +441,7 @@ function defaultConfig(): ResolvedConfig {
     integrations: { ...DEFAULT_CONFIG.integrations },
     web: { ...DEFAULT_CONFIG.web },
     history: { ...DEFAULT_CONFIG.history },
+    logFiles: { ...DEFAULT_CONFIG.logFiles },
   };
 }
 
@@ -337,6 +488,9 @@ export function resolveConfig(raw: unknown): ConfigResult {
   }
   if (raw['web'] !== undefined) {
     config.web = parseWeb(raw['web'], warnings);
+  }
+  if (raw['logFiles'] !== undefined) {
+    config.logFiles = parseLogFiles(raw['logFiles'], warnings);
   }
   if (raw['history'] !== undefined) {
     config.history = parseHistory(raw['history'], warnings);

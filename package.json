@@ -1,7 +1,7 @@
 {
   "name": "metwatch",
   "version": "0.5.0",
-  "description": "Process monitor & manager with a terminal and a local web dashboard \u2014 like htop + PM2, works with your existing PM2 apps",
+  "description": "Process monitor & manager with a terminal and a local web dashboard — like htop + PM2, works with your existing PM2 apps",
   "license": "MIT",
   "author": "elhuguito",
   "repository": {
@@ -52,15 +52,22 @@
   "devDependencies": {
     "@types/bun": "latest",
     "@types/node": "^25.8.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^18.3.23",
     "@types/react-dom": "^18.3.0",
     "typescript": "^5"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "acme-client": "^5.4.0",
+    "chokidar": "^5.0.0",
+    "croner": "^10.0.1",
     "ink": "^5.1.0",
+    "nodemailer": "^10.0.10",
+    "otpauth": "^9.5.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "rotating-file-stream": "^3.2.10",
     "systeminformation": "^5.31.6",
     "zod": "^3.25.0"
   }

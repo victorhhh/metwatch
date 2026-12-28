@@ -56,7 +56,7 @@ export const CpuPanel = React.memo(function CpuPanel({ width, height }: Props): 
 
     const coreRows: React.ReactNode[] = [];
     if (grid.mode === 'meters') {
-      const cellMeter = grid.cellWidth - 8; // "15 " + meter + " 99%"
+      const cellMeter = grid.cellWidth - 8; // "15 " + meter + " 99%"; 100% borrows one cell of the meter
       for (let r = 0; r < grid.rows; r++) {
         const cells = metrics.cores.slice(r * grid.columns, (r + 1) * grid.columns);
         coreRows.push(
@@ -64,8 +64,8 @@ export const CpuPanel = React.memo(function CpuPanel({ width, height }: Props): 
             {cells.map(core => (
               <Text key={core.index}>
                 <Text color={MUTED}>{String(core.index).padStart(2)} </Text>
-                <Meter percent={core.usage} width={cellMeter} />
-                <Text>{pct(core.usage)}</Text>
+                <Meter percent={core.usage} width={Math.round(core.usage) >= 100 ? cellMeter - 1 : cellMeter} />
+                <Text>{Math.round(core.usage) >= 100 ? ' 100%' : pct(core.usage)}</Text>
               </Text>
             ))}
           </Box>,

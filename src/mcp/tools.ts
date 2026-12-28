@@ -256,7 +256,7 @@ export async function startProcess(
   });
 }
 
-export async function lifecycle(deps: McpDeps, kind: 'stop' | 'restart' | 'reload', args: { name: string }): Promise<ToolResult> {
+export async function lifecycle(deps: McpDeps, kind: 'stop' | 'restart' | 'reload' | 'remove', args: { name: string }): Promise<ToolResult> {
   return guarded(deps, async () => {
     const res = await single(deps, { type: kind, name: args.name });
     return ok({

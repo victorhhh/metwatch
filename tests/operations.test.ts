@@ -7,7 +7,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { startupPlan, type StartupInput } from '../src/core/startup.ts';
 import { daemonArgs, parseDaemonArgs } from '../src/core/daemon.ts';
-import { loadSavedProcesses, mergeDefs, saveProcesses } from '../src/core/saved.ts';
+import { forgetSavedProcess, loadSavedProcesses, mergeDefs, saveProcesses } from '../src/core/saved.ts';
 import { resolveConfig, saveAlertsToConfig } from '../src/core/config.ts';
 import { parseRequest, type IpcRequest, type IpcResponse } from '../src/core/ipc.ts';
 import { createRequestHandler } from '../src/core/request-handler.ts';
@@ -105,6 +105,20 @@ describe('saved processes', () => {
     expect(loadSavedProcesses(join(tmp(), 'missing.json'))).toEqual({ defs: [], warnings: [] });
   });
 
+  test('saving keeps scheduled restarts; forgetting drops one entry only', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'mw-forget-')), 'processes.json');
+    const base = { args: [], autoRestart: true, pid: 1, status: 'running' as const, restarts: 0, startedAt: 1, exitCode: null };
+    saveProcesses([
+      { ...base, name: 'api', command: 'bun', cron: '0 4 * * *', watch: ['src'], watchIgnore: ['*.tmp'] },
+      { ...base, name: 'worker', command: 'bun' },
+    ], file);
+    expect(loadSavedProcesses(file).defs[0]).toMatchObject({ cron: '0 4 * * *', watch: ['src'], watchIgnore: ['*.tmp'] });
+    expect(forgetSavedProcess('nope', file)).toBe(false);
+    expect(forgetSavedProcess('worker', file)).toBe(true);
+    expect(loadSavedProcesses(file).defs.map(d => d.name)).toEqual(['api']);
+    expect(forgetSavedProcess('api', join(tmpdir(), 'mw-no-such-file.json'))).toBe(false);
+  });
+
   test('config definitions win over saved ones with the same name', () => {
     const cfg: ManagedProcessDef[] = [{ name: 'api', command: 'bun', args: [], autoRestart: true }];
     const saved: ManagedProcessDef[] = [{ name: 'api', command: 'node', args: [], autoRestart: true }, { name: 'jobs', command: 'node', args: [], autoRestart: true }];
@@ -120,7 +134,7 @@ describe('saved processes', () => {
 
 describe('config: web section', () => {
   test('defaults, valid values and warnings', () => {
-    const defaults = { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, trustProxy: false };
+    const defaults = { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, acme: null, trustProxy: false };
     expect(resolveConfig({}).config.web).toEqual(defaults);
     expect(resolveConfig({ web: { enabled: true, port: 8080 } }).config.web).toEqual({ ...defaults, enabled: true, port: 8080 });
     const bad = resolveConfig({ web: { enabled: 'yes', port: 70000, listen: 'myhost', tls: { cert: 1 } } });
@@ -168,6 +182,7 @@ describe('host requests for the web dashboard', () => {
     getAll: () => [...procs.values()],
     get: (id: string) => procs.get(id),
     stop: () => undefined,
+    remove: (id: string) => procs.delete(id),
     restart: (id: string) => { const p = procs.get(id); if (p) p.status = 'running'; },
     start: (def: ManagedProcessDef) => {
       if (procs.has(def.name)) return { ok: false as const, error: 'exists' };
@@ -180,9 +195,10 @@ describe('host requests for the web dashboard', () => {
     managed: { getAll: () => [] }, alerts: resolveConfig({}).config.alerts, hostname: 'box', sampleMs: 3_600_000,
     send: async () => undefined,
   });
+  const forgotten: string[] = [];
   let link: { url: string; urls: string[]; remote: boolean; fingerprint: string | null } | null = null;
   const handle = createRequestHandler({
-    registry: createRegistry(launcher, null),
+    registry: createRegistry(launcher, []),
     logManager: null,
     monitor,
     info: () => ({ mode: 'daemon', pid: 1, version: 't', protocol: 4, cwd: dir, startedAt: 0 }),
@@ -190,6 +206,7 @@ describe('host requests for the web dashboard', () => {
     host: {
       configDir: dir,
       configured: () => [{ name: 'api', command: 'node', args: ['api.js'], autoRestart: true, env: { SECRET: 'x' } }],
+      forget: (name) => { forgotten.push(name); return { inConfig: name === 'inconfig' }; },
       webLink: () => link,
     },
   });
@@ -229,6 +246,19 @@ describe('host requests for the web dashboard', () => {
     procs.get('api')!.status = 'stopped';
     expect((await ask({ type: 'startConfigured', name: 'api' })).type).toBe('ok');
     expect(procs.get('api')!.status).toBe('running');
+  });
+
+  test('remove: takes it off the list and says when the config brings it back', async () => {
+    procs.set('gone', { ...procs.get('api')!, name: 'gone' });
+    procs.set('inconfig', { ...procs.get('api')!, name: 'inconfig' });
+    expect(await ask({ type: 'remove', name: 'gone' })).toEqual({ type: 'ok', message: 'Removed "gone".' });
+    expect(procs.has('gone')).toBe(false);
+    const kept = await ask({ type: 'remove', name: 'inconfig' });
+    expect(kept.type === 'ok' && kept.message).toContain('metwatch.config.json');
+    expect(forgotten).toEqual(['gone', 'inconfig']);
+    // One name at a time: there is no "all" for something that can't be undone.
+    expect((await ask({ type: 'remove', name: 'all' })).type).toBe('error');
+    expect((await ask({ type: 'remove', name: 'nope' })).type).toBe('error');
   });
 
   test('web link comes from the host', async () => {

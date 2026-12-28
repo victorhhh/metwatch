@@ -134,9 +134,11 @@ export async function runWeb(argv: string[]): Promise<void> {
   const { resolveRemoteAccess } = await import('../../web/access.ts');
   let remote;
   try {
-    remote = resolveRemoteAccess(config.web, {
+    remote = await resolveRemoteAccess(config.web, {
       ...(values.remote ? { remote: true } : {}),
       ...(values.listen ? { listen: values.listen } : {}),
+      // Getting a certificate from Let's Encrypt takes a few seconds; say so.
+      log: (message) => console.log(`[MetWatch] ${message}`),
     });
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));

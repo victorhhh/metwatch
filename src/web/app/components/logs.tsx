@@ -26,13 +26,15 @@ function Highlight({ text, query }: { text: string; query: string }): React.Reac
   return <>{out}</>;
 }
 
-export function LogViewer({ lines, sources, fixedSource, height = 'tall' }: {
+export function LogViewer({ lines, sources, fixedSource, height = 'tall', live = true }: {
   lines: LogLine[];
   /** All process names, in a stable order (drives identity colors). */
   sources: string[];
   /** Show only this process and hide the source column/filter. */
   fixedSource?: string;
   height?: 'tall' | 'short';
+  /** False for a fixed stretch of output: nothing to pause or follow. */
+  live?: boolean;
 }): React.ReactElement {
   const [query, setQuery] = useState('');
   const [stream, setStream] = useState<'all' | 'stdout' | 'stderr'>('all');
@@ -102,9 +104,11 @@ export function LogViewer({ lines, sources, fixedSource, height = 'tall' }: {
           options={[{ value: 'all', label: 'All' }, { value: 'stdout', label: 'stdout' }, { value: 'stderr', label: 'stderr' }]}
         />
         <span className="muted num" style={{ marginLeft: 'auto', fontSize: 12.5 }}>{visible.length.toLocaleString()} lines</span>
-        <button type="button" className="btn sm" onClick={() => setPaused(p => !p)} aria-pressed={paused}>
-          {paused ? <IconPlay size={13} /> : <IconPause size={13} />}{paused ? 'Resume' : 'Pause'}
-        </button>
+        {live && (
+          <button type="button" className="btn sm" onClick={() => setPaused(p => !p)} aria-pressed={paused}>
+            {paused ? <IconPlay size={13} /> : <IconPause size={13} />}{paused ? 'Resume' : 'Pause'}
+          </button>
+        )}
       </div>
       <div
         ref={box} className={`logs ${height}`} onScroll={onScroll} role="log" aria-live="off" tabIndex={0}

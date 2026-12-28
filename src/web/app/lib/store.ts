@@ -131,18 +131,24 @@ async function authState(): Promise<'ok' | 'locked' | 'login'> {
   }
 }
 
-export async function signIn(username: string, password: string): Promise<string | null> {
+export interface SignInProblem {
+  message: string;
+  /** The server is waiting for a two-factor code (the form then asks for it). */
+  totp: boolean;
+}
+
+export async function signIn(username: string, password: string, code?: string): Promise<SignInProblem | null> {
   try {
     const res = await fetch('/api/login', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, ...(code ? { code } : {}) }),
     });
-    const body = await res.json().catch(() => ({})) as { error?: string };
-    if (!res.ok) return body.error ?? `Sign-in failed (${res.status}).`;
+    const body = await res.json().catch(() => ({})) as { error?: string; totp?: boolean };
+    if (!res.ok) return { message: body.error ?? `Sign-in failed (${res.status}).`, totp: body.totp === true };
   } catch {
-    return 'MetWatch is not reachable.';
+    return { message: 'MetWatch is not reachable.', totp: false };
   }
   set({ status: 'connecting' });
   await authState();

@@ -32,8 +32,26 @@ export interface AlertWebhook {
   chatId?: string;
 }
 
+export interface AlertEmailConfig {
+  /** Recipients. */
+  to: string[];
+  /** Envelope sender, e.g. "MetWatch <alerts@example.com>". */
+  from: string;
+  host: string;
+  /** 465 for implicit TLS, 587 for STARTTLS. */
+  port: number;
+  /** Implicit TLS (port 465). STARTTLS is negotiated automatically otherwise. */
+  secure: boolean;
+  /** SMTP user; omit for a server that needs no authentication. */
+  user?: string;
+  /** SMTP password. Stored in the config file; never logged or returned. */
+  pass?: string;
+}
+
 export interface AlertsConfig {
   webhooks: AlertWebhook[];
+  /** Send alerts by email as well. null disables it. */
+  email: AlertEmailConfig | null;
   /** Alert when a managed process crashes. Default: true */
   crash: boolean;
   /** Alert when a process crashes this many times within the window (crash loop). null disables. */
@@ -47,6 +65,19 @@ export interface AlertsConfig {
 export interface IntegrationsConfig {
   /** Show and control PM2 apps as `pm2:<name>` when a PM2 daemon is reachable. Default: true */
   pm2: boolean;
+  /** Show and control Docker containers as `docker:<name>` when the engine is reachable. Default: true */
+  docker: boolean;
+}
+
+export interface AcmeConfig {
+  /** Domain names the certificate covers; the first one names the files. */
+  domains: string[];
+  /** Contact address the CA uses for expiry warnings. */
+  email: string;
+  /** Which CA: Let's Encrypt, its staging endpoint (for testing), or a directory URL. */
+  directory: 'letsencrypt' | 'staging' | (string & {});
+  /** Port the HTTP-01 challenge is answered on. Default: 80 */
+  httpPort: number;
 }
 
 export interface WebConfig {
@@ -68,6 +99,11 @@ export interface WebConfig {
   https: boolean;
   /** Certificate files; null uses a self-signed certificate created by MetWatch. */
   tls: { cert: string; key: string } | null;
+  /**
+   * Get a real certificate from Let's Encrypt instead (needs a public domain
+   * pointing here and port 80 reachable). Takes precedence over `tls`.
+   */
+  acme: AcmeConfig | null;
   /** Trust X-Forwarded-For / X-Forwarded-Proto from a reverse proxy. Default: false */
   trustProxy: boolean;
 }
@@ -75,6 +111,19 @@ export interface WebConfig {
 export interface HistoryConfig {
   /** Days of CPU/memory history and events kept in the database. Default: 30 */
   retentionDays: number;
+}
+
+export interface LogFilesConfig {
+  /** Write every managed process's output to disk. Default: true */
+  enabled: boolean;
+  /** Where the files go. Default: the "logs" folder in the data directory. */
+  dir: string | null;
+  /** Rotate a file once it reaches this size, e.g. "10M". Default: "10M" */
+  maxSize: string;
+  /** Rotated files kept per stream. Default: 5 */
+  maxFiles: number;
+  /** Gzip rotated files. Default: true */
+  compress: boolean;
 }
 
 export interface MetWatchConfig {
@@ -115,6 +164,7 @@ export interface MetWatchConfig {
   integrations: IntegrationsConfig;
   web: WebConfig;
   history: HistoryConfig;
+  logFiles: LogFilesConfig;
 }
 
 /** Resolved config — all fields guaranteed (defaults merged in) */
@@ -140,12 +190,14 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   },
   alerts: {
     webhooks:    [],
+    email:       null,
     crash:       true,
     restartLoop: { restarts: 5, withinSec: 300 },
     memoryMB:    null,
     cooldownSec: 300,
   },
-  integrations: { pm2: true },
-  web: { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, trustProxy: false },
+  integrations: { pm2: true, docker: true },
+  web: { enabled: false, port: 9615, allowExec: false, remote: false, listen: '0.0.0.0', https: true, tls: null, acme: null, trustProxy: false },
   history: { retentionDays: 30 },
+  logFiles: { enabled: true, dir: null, maxSize: '10M', maxFiles: 5, compress: true },
 };

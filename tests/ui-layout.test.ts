@@ -3,8 +3,11 @@ import { computeLayout, coreGrid, processColumns } from '../src/ui/layout.ts';
 import { topBorder } from '../src/ui/components/panel.tsx';
 import { barGlyph, meterCells, sparkString } from '../src/ui/components/charts.tsx';
 import { RingBuffer } from '../src/ui/components/ring-buffer.ts';
-import { selectRows } from '../src/ui/widgets/process-table.widget.tsx';
+import { rowsWithoutProcess, selectRows } from '../src/ui/widgets/process-table.widget.tsx';
 import type { ProcessInfo } from '../src/types/process.types.ts';
+import type { ManagedProcess } from '../src/types/managed-process.types.ts';
+import { bus } from '../src/core/event-bus.ts';
+import { appHints, removeRefusal, requestAppAction } from '../src/ui/app-actions.ts';
 
 const ALL = { disk: true, network: true, runtime: true, processes: true, logs: true };
 
@@ -121,5 +124,47 @@ describe('selectRows', () => {
   test('watched view includes watched names and managed PIDs', () => {
     const rows = selectRows(raw, { ...base, mode: 'watched', watched: ['pyth'], managed: new Map([[3, 'api']]) });
     expect(rows.map(p => p.pid)).toEqual([3, 4]);
+  });
+});
+
+describe('managed apps in the terminal', () => {
+  const app = (over: Partial<ManagedProcess>): ManagedProcess => ({
+    name: 'api', command: 'bun', args: ['api.ts'], autoRestart: true, pid: null, status: 'stopped', restarts: 0, startedAt: null, exitCode: 0, ...over,
+  });
+
+  test('apps with no OS process get a row; the ones in the list do not', () => {
+    const raw = [proc(10, 'bun', 1, 1), proc(11, 'node', 1, 1)];
+    const rows = rowsWithoutProcess([
+      app({ name: 'stopped' }),
+      app({ name: 'crashed', status: 'crashed' }),
+      app({ name: 'up', status: 'running', pid: 10 }),
+      app({ name: 'pm2:web', status: 'running', pid: 99, pids: [99, 11], source: 'pm2' }),
+      app({ name: 'docker:db', status: 'running', pid: 5000, source: 'docker', runtime: { cpuPercent: 3, memoryBytes: 7 } }),
+    ], raw);
+    expect(rows.map(r => r.row.name)).toEqual(['stopped', 'crashed', 'docker:db']);
+    expect(rows.every(r => r.row.pid < 0)).toBe(true);
+    expect(rows[2]!.row).toMatchObject({ cpu: 3, memory: 7 });
+  });
+
+  test('hints follow the state and the owner of the app', () => {
+    const keys = (a: ManagedProcess): string => appHints(a).map(h => `${h.key}:${h.label}`).join(' ');
+    expect(keys(app({}))).toBe('r:start D:remove');
+    expect(keys(app({ status: 'running' }))).toBe('r:restart s:stop D:remove');
+    expect(keys(app({ name: 'pm2:web', status: 'running', source: 'pm2' }))).toBe('r:restart s:stop u:reload');
+    expect(removeRefusal('api')).toBeNull();
+    expect(removeRefusal('docker:db')).toContain('docker rm');
+  });
+
+  test('r starts a stopped app; s on it does nothing', () => {
+    const asked: string[] = [];
+    const unsubs = [
+      bus.on('managed:restart:requested', ({ id }) => { asked.push(`restart:${id}`); }),
+      bus.on('managed:stop:requested', ({ id }) => { asked.push(`stop:${id}`); }),
+    ];
+    expect(requestAppAction('r', app({})).text).toBe('Starting api…');
+    expect(requestAppAction('s', app({})).text).toContain('already stopped');
+    expect(requestAppAction('r', app({ status: 'running' })).text).toBe('Restarting api…');
+    for (const u of unsubs) u();
+    expect(asked).toEqual(['restart:api', 'restart:api']);
   });
 });

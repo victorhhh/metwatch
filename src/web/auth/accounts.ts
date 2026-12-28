@@ -17,6 +17,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { dataDir, writeFileAtomic } from '../../utils/paths.ts';
+import { Secret, TOTP } from 'otpauth';
 
 export type Role = 'admin' | 'viewer';
 
@@ -26,6 +27,8 @@ export interface User {
   /** argon2id (PHC string); older entries may be scrypt$N$r$p$salt$hash */
   password: string;
   createdAt: number;
+  /** Base32 TOTP secret. Present only while two-factor sign-in is enabled. */
+  totp?: string;
 }
 
 export interface ApiToken {
@@ -44,6 +47,14 @@ interface AccountsFile {
   version: 1;
   users: User[];
   tokens: ApiToken[];
+}
+
+/** Why a sign-in did not produce a session. */
+export type LoginFailure = 'credentials' | 'totp-required' | 'totp-invalid';
+
+export interface LoginResult {
+  principal: Principal | null;
+  reason?: LoginFailure;
 }
 
 export interface Principal {
@@ -91,6 +102,34 @@ export function verifyPassword(password: string, stored: string): boolean {
   }
 }
 
+// ── Two-factor (TOTP) ────────────────────────────────────────────────────────
+
+/** Default issuer shown in the authenticator app. */
+const TOTP_ISSUER = 'MetWatch';
+/** One step before and after, so a slightly wrong clock still works. */
+const TOTP_WINDOW = 1;
+
+function totpFor(secret: string, label: string, issuer = TOTP_ISSUER): TOTP {
+  return new TOTP({ issuer, label, algorithm: 'SHA1', digits: 6, period: 30, secret: Secret.fromBase32(secret) });
+}
+
+/** A fresh secret plus the otpauth:// URI to enrol it. */
+export function createTotpSecret(user: string, issuer = TOTP_ISSUER): { secret: string; uri: string } {
+  const secret = new Secret({ size: 20 }).base32;
+  return { secret, uri: totpFor(secret, user, issuer).toString() };
+}
+
+/** Check a 6-digit code against a secret, tolerating spaces and one step of clock drift. */
+export function verifyTotpCode(secret: string, code: string): boolean {
+  const token = code.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(token)) return false;
+  try {
+    return totpFor(secret, 'user').validate({ token, window: TOTP_WINDOW }) !== null;
+  } catch {
+    return false;
+  }
+}
+
 // Compared against when a user doesn't exist, so response time doesn't reveal valid names.
 const DUMMY_HASH = hashPassword(randomBytes(12).toString('hex'));
 
@@ -112,7 +151,18 @@ export interface AccountStore {
   /** Removes the user and their tokens. */
   removeUser: (name: string) => boolean;
   /** Check a username/password; null when wrong (constant work either way). */
-  login: (name: string, password: string) => Principal | null;
+  login: (name: string, password: string, code?: string) => Principal | null;
+  /** Same as login(), but says whether a second factor is what is missing. */
+  signIn: (name: string, password: string, code?: string) => LoginResult;
+  /** Whether a user signs in with a second factor. */
+  hasTotp: (name: string) => boolean;
+  /**
+   * Turn on two-factor sign-in and return the new secret plus the otpauth://
+   * URI for an authenticator app. The secret is shown this once.
+   */
+  enableTotp: (name: string, issuerLabel?: string) => { secret: string; uri: string };
+  /** Turn it off again (an admin who lost their phone). */
+  disableTotp: (name: string) => boolean;
   /** Create a token for `user`; `role` is capped at the user's role. Returns the secret once. */
   createToken: (user: string, name: string, role?: Role) => { token: string; record: ApiToken };
   revokeToken: (idOrName: string) => number;
@@ -201,18 +251,57 @@ export function createAccountStore(path: string = accountsPath()): AccountStore 
       return true;
     },
 
-    login(name, password) {
+    login(name, password, code) {
+      return this.signIn(name, password, code).principal;
+    },
+
+    signIn(name, password, code) {
       const data = read();
       const user = findUser(data, name);
       const ok = verifyPassword(password, user?.password ?? DUMMY_HASH);
-      if (!ok || !user) return null;
+      if (!ok || !user) return { principal: null, reason: 'credentials' };
+
+      // The password is right; a second factor may still be needed.
+      if (user.totp) {
+        if (!code) return { principal: null, reason: 'totp-required' };
+        if (!verifyTotpCode(user.totp, code)) return { principal: null, reason: 'totp-invalid' };
+      }
+
       // Upgrade hashes written by older versions, now that the password is known good.
       if (isLegacyHash(user.password)) {
         try {
           write({ ...data, users: data.users.map(u => (u.name === user.name ? { ...u, password: hashPassword(password) } : u)) });
         } catch { /* read-only file: signing in still works */ }
       }
-      return { user: user.name, role: user.role, via: 'session' };
+      return { principal: { user: user.name, role: user.role, via: 'session' } };
+    },
+
+    hasTotp(name) {
+      return findUser(read(), name)?.totp !== undefined;
+    },
+
+    enableTotp(name, issuerLabel) {
+      const data = read();
+      const user = findUser(data, name);
+      if (!user) throw new Error(`No user named "${name}".`);
+      const { secret, uri } = createTotpSecret(user.name, issuerLabel);
+      write({ ...data, users: data.users.map(u => (u.name === user.name ? { ...u, totp: secret } : u)) });
+      return { secret, uri };
+    },
+
+    disableTotp(name) {
+      const data = read();
+      const user = findUser(data, name);
+      if (!user?.totp) return false;
+      write({
+        ...data,
+        users: data.users.map(u => {
+          if (u.name !== user.name) return u;
+          const { totp: _totp, ...rest } = u;
+          return rest;
+        }),
+      });
+      return true;
     },
 
     createToken(userName, label, role) {

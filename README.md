@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#requirements)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/victorhhh/metwatch/pulls)
 
-**MetWatch** is a process monitor and manager with **two dashboards: one in your terminal and one in your browser**. Think `htop` + PM2 in one tool: realtime CPU, memory, disk and network, a full process table, and managed processes with restarts, logs, history and alerts. Already using PM2? Your PM2 apps show up automatically.
+**MetWatch** is a process monitor and manager with **two dashboards: one in your terminal and one in your browser**. Think `htop` + PM2 in one tool: realtime CPU, memory, disk and network, a full process table, and managed processes with restarts, logs, history and alerts. Already using PM2 or Docker? Those apps and containers show up automatically.
 
 ```bash
 bun add -g metwatch
@@ -32,7 +32,7 @@ mw          # terminal dashboard
 - **Processes** — MetWatch and PM2 apps together (cluster apps as `×N`), search and filters, **restart / reload / stop** with confirmation
 - **Process detail** — CPU and memory charts (live, 1h, 6h, 24h), heap and event-loop lag, restarts, uptime, live logs and events
 - **Logs** — every process in one live stream, with search, per-process and stdout/stderr filters, pause and resume
-- **Events & alerts** — starts, crashes, restarts, crash loops and memory alerts; **edit alert rules and Slack / Discord / Telegram / webhook targets right in the dashboard**, with a test button
+- **Events & alerts** — starts, crashes, restarts, crash loops and memory alerts; filter them by application and **open one to see what the process printed in that run**, errors included; **edit alert rules and Slack / Discord / Telegram / webhook targets right in the dashboard**, with a test button
 - **Start processes** — launch the apps from your config or saved with `mw save`; new commands too with `--allow-exec`
 - **System** — per-core load, disks, network interfaces, top processes
 - **Always on** — `mw daemon start --web` keeps the dashboard up with the daemon; history and events survive restarts
@@ -61,7 +61,7 @@ For servers over SSH or when you live in the terminal: the whole machine and you
 
 ![MetWatch terminal dashboard: CPU cores, memory, disk, network, managed and PM2 apps, process table and logs](./assets/screenshot.png)
 
-Press `Enter` on any process for its details: CPU and memory charts, heap and event-loop lag, latest logs, and restart / stop / reload.
+Press `Enter` on any process for its details: CPU and memory charts, heap and event-loop lag, latest logs, and start / restart / stop / reload.
 
 ![MetWatch terminal process details: PM2 cluster app with CPU and memory charts and live logs](./assets/terminal-detail.png)
 
@@ -77,6 +77,9 @@ Press `Enter` on any process for its details: CPU and memory charts, heap and ev
 - **Managed panel** — CPU, memory, uptime and restarts per process; heap and event-loop lag for Node/Bun with `--inspect`
 - **Logs** — buffered stdout/stderr, live in the dashboards or from the CLI with time and regex filters
 - **Works with PM2** — apps of a running PM2 daemon show up automatically as `pm2:<app>`: both dashboards, logs with filters, `wait`, zero-downtime `reload`, alerts and MCP tools, without replacing PM2
+- **Works with Docker** — containers show up as `docker:<name>` with CPU, memory and live logs from the engine, and restart / stop from either dashboard
+- **Restarts on a schedule or on file changes** — `--cron "0 4 * * *"` and `--watch src`, per process
+- **Log files with rotation** — every managed process's output on disk, rotated and gzipped, next to the live buffer
 - **Alerts & history** — Slack, Discord, Telegram or JSON webhooks on crashes, crash loops and memory limits, editable from the web dashboard; per-process CPU/memory history for 24h that survives restarts
 - **Runs on its own** — `mw save` + `mw startup` bring your processes back when you sign in or the server boots (Windows, Linux systemd, macOS launchd)
 - **Agent friendly** — `--json` output, stable exit codes, `mw wait` for readiness, and a built-in **MCP server** for AI agents and editors
@@ -223,8 +226,9 @@ ssh -N -L 9615:127.0.0.1:9615 you@server
 
 Run the web dashboard for the network with `--remote` (or `"web": { "remote": true }`). It then:
 
-- **listens on all interfaces** (`--listen <ip>` to choose one) **over HTTPS**. Without a certificate configured MetWatch creates a self-signed one (`mw web cert` shows its fingerprint; `--regenerate` replaces it). Use your own with `"web": { "tls": { "cert": "…", "key": "…" } }`, or put a reverse proxy with Let's Encrypt in front (`"https": false`, `"listen": "127.0.0.1"`, `"trustProxy": true`).
+- **listens on all interfaces** (`--listen <ip>` to choose one) **over HTTPS**. Without a certificate configured MetWatch creates a self-signed one (`mw web cert` shows its fingerprint; `--regenerate` replaces it). Use your own with `"web": { "tls": { "cert": "…", "key": "…" } }`, let MetWatch **get a real one from Let's Encrypt** (below), or put a reverse proxy in front (`"https": false`, `"listen": "127.0.0.1"`, `"trustProxy": true`).
 - **asks for a username and password**. Accounts live on the server: **admins** can restart, stop, start processes and change alerts; **viewers** can look at everything but change nothing — the server enforces it, not just the interface.
+- **supports two-factor sign-in**: `mw user 2fa <name>` prints an `otpauth://` URI for an authenticator app (shown once) and sign-ins then ask for the 6-digit code. `mw user 2fa <name> --disable` on the server turns it off again.
 - **throttles sign-in**: five failed attempts lock that address and that username for 15 minutes.
 - **audits**: sign-ins (and failures), tokens created and every change go to `audit.log` in the data directory.
 
@@ -232,9 +236,23 @@ Run the web dashboard for the network with `--remote` (or `"web": { "remote": tr
 mw user add ana --role admin      # the first user is an admin
 mw user add equipo --role viewer
 mw user list | passwd <name> | role <name> viewer | remove <name>
+mw user 2fa ana                   # two-factor sign-in (TOTP); --disable turns it off
 mw token create --user ci --name deploy --role viewer   # API token for scripts (shown once)
 mw token list | revoke <id>
 ```
+
+**A certificate browsers trust** — with a public domain pointing at the server and port 80 reachable, MetWatch gets a Let's Encrypt certificate itself and renews it (daily check, renewed 30 days before expiry, the daemon restarts its listener on its own):
+
+```json
+{
+  "web": {
+    "remote": true,
+    "acme": { "domains": ["metwatch.example.com"], "email": "ops@example.com" }
+  }
+}
+```
+
+Certificate, key and account key live in `<data dir>/acme` (mode 0600). Use `"directory": "staging"` while testing — the staging CA has far higher rate limits and issues certificates browsers do *not* trust. Behind a proxy that forwards `/.well-known/acme-challenge/` somewhere else, set `"httpPort"`. `acme` takes precedence over `tls`.
 
 **From other computers** — `mw remote add <name> <address>` signs in once and keeps a token for that computer (private file in the data directory). For a self-signed certificate it shows the SHA-256 fingerprint to compare with `mw web cert` on the server and then trusts only that certificate, like SSH does with host keys; use `--fingerprint <sha256>` in scripts.
 
@@ -325,9 +343,13 @@ jobs  crashed      -         3  -       node worker.js
 | `--grep <regex>` | Only matching lines (case-insensitive) | — |
 | `--json` | NDJSON: `{id, stream, line, timestamp}` | off |
 
+### `mw remove <name>`
+
+Stop a MetWatch process and take it off the list, including the list saved with `mw save` (`mw delete` works too). Files, logs and history are kept. A process defined in `metwatch.config.json` comes back the next time MetWatch starts, until you delete it there. PM2 apps and containers are never removed: use `pm2 delete` or `docker rm`.
+
 ### `mw stop <name|all>` / `mw restart <name|all>` / `mw reload <name>`
 
-Stop (no auto-restart), restart or reload managed processes. `reload` is a zero-downtime rolling reload for PM2 cluster apps and a restart for everything else. `all` targets MetWatch's own processes; `pm2:all` targets every PM2 app.
+Stop (no auto-restart), restart or reload managed processes. `reload` is a zero-downtime rolling reload for PM2 cluster apps and a restart for everything else. `all` targets MetWatch's own processes; `pm2:all` and `docker:all` target every PM2 app / container.
 
 ### `mw history <name>` / `mw events [name]`
 
@@ -351,6 +373,50 @@ mw start server.ts --name api --detach && mw wait api --log "listening on" --por
 ### `mw snapshot`
 
 CPU, memory, disks, network, top processes by CPU and memory, and managed processes — once. Uses the running instance if there is one, otherwise samples locally (about a second, since rates need two readings). `--top <n>` sets processes per ranking (default 10), `--json` prints everything.
+
+---
+
+## Scheduled restarts and file watching
+
+Two per-process options, in `metwatch.config.json` or as flags on `mw start`:
+
+```bash
+mw start server.ts --watch src --watch-ignore "**/*.test.ts" --detach
+mw start report.ts --cron "0 4 * * *" --detach
+```
+
+```json
+{
+  "managedProcesses": [
+    { "name": "api", "command": "bun", "args": ["server.ts"], "watch": ["src"], "cron": "0 4 * * *" }
+  ]
+}
+```
+
+- **`cron`** — local time, five fields (`m h dom mon dow`) or six with seconds
+  first. A process that is stopped is left alone: a schedule never brings back
+  something you stopped on purpose.
+- **`watch`** — `true` watches the working directory, a list watches those
+  paths. Changes are debounced, and `node_modules`, `.git`, `dist`, dotfiles
+  and `*.log` are always ignored.
+- Both write a line to the process's log saying why it restarted, and both only
+  apply to MetWatch's own processes — PM2 and Docker have their own tooling.
+
+---
+
+## Log files
+
+Managed process output is also written to disk, so it survives restarts of
+MetWatch itself:
+
+```
+<data dir>/logs/<name>.out.log     <data dir>/logs/<name>.err.log
+```
+
+Files rotate at 10 MB, keeping 5 gzipped older files, and each line carries an
+ISO timestamp. PM2 apps and containers are skipped — PM2 and the engine already
+write their own. Configure with `logFiles` (`enabled`, `dir`, `maxSize`,
+`maxFiles`, `compress`), or turn it off with `"logFiles": { "enabled": false }`.
 
 ---
 
@@ -378,6 +444,36 @@ mw daemon start                    # history, events and alerts for PM2 apps too
 
 ---
 
+## Docker integration
+
+Running containers? They appear as `docker:<name>` as soon as the Docker engine
+is reachable — no configuration, no agent inside the container.
+
+```bash
+mw                                 # dashboard: containers in Managed, Processes and Logs
+mw list                            # SOURCE column: metwatch | pm2 | docker
+mw logs docker:api --since 10m --grep error
+mw restart docker:api              # stop / restart, like any managed process
+mw daemon start                    # history, events and alerts for containers too
+```
+
+- **Metrics:** CPU and memory come from the engine's own stats stream (the same
+  numbers as `docker stats`), so they work even where container PIDs don't
+  exist on the host, as with Docker Desktop.
+- **Logs:** followed live per running container, with the engine's timestamps.
+- **Light:** one container list per poll, an inspect only when a container is
+  new or changed state, and stats over a stream rather than a call per poll.
+- **Safe by design:** MetWatch only watches, stops and restarts. It never
+  creates, removes, kills or rebuilds a container, `all` never touches
+  containers (`docker:all` does), and container environments and labels —
+  which routinely hold secrets — are never read into MetWatch's output.
+- **Connection:** the local engine socket (`/var/run/docker.sock`, or the
+  `\\.\pipe\docker_engine` named pipe on Windows), honouring `DOCKER_HOST`.
+  Remote engines over TCP are not supported.
+- **Opt out** with `"integrations": { "docker": false }` in `metwatch.config.json`.
+
+---
+
 ## AI agents & MCP
 
 MetWatch is built to be driven by coding agents as well as people: an agent can start a dev server in the background, wait until it is ready, read its logs when something fails, and check system load — without holding a terminal open.
@@ -395,6 +491,7 @@ MetWatch is built to be driven by coding agents as well as people: an agent can 
 | `wait_until_ready` | Wait for a log pattern and/or port; fails fast on crash |
 | `start_process` | Start a process in the daemon (started if needed) |
 | `stop_process` / `restart_process` / `reload_process` | Lifecycle control (`reload` = zero-downtime for PM2 cluster apps) |
+| `remove_process` | Stop a MetWatch process and take it off the list (PM2 apps and containers are refused) |
 | `get_process_history` | CPU/memory over time with averages and maxima |
 | `get_events` | Crashes, restarts and alerts |
 | `daemon_status` | Whether a dashboard or daemon is running |
@@ -447,10 +544,15 @@ MetWatch reads `metwatch.config.json` from the current working directory at star
 | `watchedProcesses[].label` | `string` | same as `name` | Display label in the Watched view |
 | `refreshInterval` | `number` (ms) | `2000` | CPU/memory poll interval — minimum `500` ms. Network polls at least every 2 s, disk every 3 s, the process list at 2× this interval. |
 | `maxProcesses` | `number` | `50` | Top processes kept by CPU **and** by memory (so both sort orders are meaningful) |
-| `managedProcesses` | `array` | `[]` | Processes started by the dashboard or daemon, and startable by name from MCP: `{ "name", "command", "args"?, "autoRestart"?, "cwd"?, "env"?, "inspect"? }` |
+| `managedProcesses` | `array` | `[]` | Processes started by the dashboard or daemon, and startable by name from MCP: `{ "name", "command", "args"?, "autoRestart"?, "cwd"?, "env"?, "inspect"?, "cron"?, "watch"?, "watchIgnore"? }` |
+| `managedProcesses[].cron` | `string` | — | Restart on a schedule in local time, e.g. `"0 4 * * *"` (six fields put seconds first). A stopped process is left alone. |
+| `managedProcesses[].watch` | `boolean \| string[]` | — | Restart when files change: `true` watches `cwd`, a list watches those paths. `node_modules`, `.git`, `dist`, dotfiles and `*.log` are always ignored. |
+| `managedProcesses[].watchIgnore` | `string[]` | `[]` | Extra globs to ignore while watching |
 | `logScrollback` | `number` | `500` | Log lines kept per managed process |
 | `integrations.pm2` | `boolean` | `true` | Show and control PM2 apps as `pm2:<app>` |
-| `alerts` | `object` | see below | Webhook alerts for crashes, crash loops and memory limits (also editable from the web dashboard) |
+| `integrations.docker` | `boolean` | `true` | Show and control Docker containers as `docker:<name>` |
+| `alerts` | `object` | see below | Alerts for crashes, crash loops and memory limits: webhooks (also editable from the web dashboard) and email |
+| `logFiles` | `object` | on | Log files on disk: `{ "enabled", "dir", "maxSize": "10M", "maxFiles": 5, "compress": true }` |
 | `web.enabled` | `boolean` | `false` | Serve the web dashboard from the daemon (like `mw daemon start --web`) |
 | `web.port` | `number` | `9615` | Port of the daemon's web dashboard on 127.0.0.1 |
 | `web.allowExec` | `boolean` | `false` | Allow starting new commands from the daemon's web dashboard |
@@ -458,8 +560,28 @@ MetWatch reads `metwatch.config.json` from the current working directory at star
 | `web.listen` | `string` | `"0.0.0.0"` | Address to listen on for remote access |
 | `web.https` | `boolean` | `true` | Serve HTTPS; turn off only behind a reverse proxy on the same machine |
 | `web.tls` | `object` | `null` | `{ "cert": "path", "key": "path" }`; `null` uses a self-signed certificate |
+| `web.acme` | `object` | `null` | Let's Encrypt: `{ "domains": ["host.example.com"], "email": "ops@example.com", "directory"?: "letsencrypt" \| "staging" \| url, "httpPort"?: 80 }`. Takes precedence over `web.tls`. |
 | `web.trustProxy` | `boolean` | `false` | Trust `X-Forwarded-For` / `X-Forwarded-Proto` from your reverse proxy |
 | `panels` | `object` | all `true` | Initial panel visibility, e.g. `{ "disk": false }` |
+
+**Email alerts** — as well as (or instead of) webhooks, alerts can be emailed over SMTP:
+
+```json
+{
+  "alerts": {
+    "email": {
+      "to": ["ops@example.com"],
+      "from": "MetWatch <alerts@example.com>",
+      "host": "smtp.example.com",
+      "port": 587,
+      "user": "alerts",
+      "pass": "…"
+    }
+  }
+}
+```
+
+`port` defaults to 587 (STARTTLS); `"secure": true` uses 465. The password lives in the config file, is never logged, never returned by the API and never included in an error message. `mw` cannot edit it from the web dashboard: saving alert settings there leaves `email` untouched.
 
 **Data directory** — history, events, saved processes, accounts, saved servers, the self-signed certificate and the audit log live in `%LOCALAPPDATA%\metwatch` (Windows), `~/Library/Application Support/metwatch` (macOS) or `~/.local/state/metwatch` (Linux). Set `METWATCH_HOME` to use another folder.
 
@@ -543,7 +665,11 @@ Press `?` inside MetWatch for the same list.
 | `a` / `f` | All processes / watched processes (config + managed) |
 | `K` (Shift+k) | Kill selected process (confirm with `y`) |
 | `Enter` | Open process details |
-| `r` / `s` / `u` | Restart / stop / reload the selected managed process or PM2 app |
+| `r` | Start the selected app if it is stopped, restart it if it is running |
+| `s` / `u` | Stop / reload the selected app |
+| `D` (Shift+d) | Remove the selected MetWatch process (confirm with `y`) |
+
+Stopped and crashed apps stay at the top of the table, so you can start them again from there.
 
 ### Process details
 
@@ -552,7 +678,8 @@ Charts of CPU and memory (managed apps are sampled in the background, so their c
 | Key | Action |
 |---|---|
 | `Esc` / `←` / `Backspace` | Back to the dashboard |
-| `r` / `s` / `u` | Restart / stop / reload (managed processes and PM2 apps) |
+| `r` / `s` / `u` | Start or restart / stop / reload (managed processes, PM2 apps, containers) |
+| `D` | Remove a MetWatch process (confirm with `y`) |
 | `K` | Kill (confirm with `y`) |
 
 ### Logs (when focused)

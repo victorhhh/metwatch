@@ -58,7 +58,7 @@ export function Overview(): React.ReactElement {
         >
           {processes.length === 0 ? (
             <Empty icon={<IconBoxes size={22} />} title="No managed processes">
-              <p>Start one with <code>mw start app.ts --detach</code>, or run apps with <code>pm2 start</code> — they appear here automatically.</p>
+              <p>Start one with <code>mw start app.ts --detach</code>, or run apps with <code>pm2 start</code> and <code>docker run</code> — they appear here automatically.</p>
             </Empty>
           ) : (
             <div className="table-wrap">

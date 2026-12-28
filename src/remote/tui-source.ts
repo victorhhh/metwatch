@@ -85,7 +85,7 @@ export async function connectRemoteDashboard(remote: SavedRemote, opts: { scroll
       for (const t of managedTransitions(previous.get(p.name), p)) bus.emit(t.name, t.payload);
     }
     for (const name of previous.keys()) {
-      if (!next.has(name)) bus.emit('managed:stopped', { id: name });
+      if (!next.has(name)) bus.emit('managed:removed', { id: name });
     }
   }
 
@@ -182,7 +182,7 @@ export async function connectRemoteDashboard(remote: SavedRemote, opts: { scroll
   });
 
   // ── Actions → server API ────────────────────────────────────────────────
-  const act = (action: 'restart' | 'stop' | 'reload', id: string): void => {
+  const act = (action: 'restart' | 'stop' | 'reload' | 'remove', id: string): void => {
     void (async () => {
       try {
         const res = await request(remote, `/api/processes/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
@@ -197,6 +197,7 @@ export async function connectRemoteDashboard(remote: SavedRemote, opts: { scroll
     bus.on('managed:restart:requested', ({ id }) => act('restart', id)),
     bus.on('managed:stop:requested', ({ id }) => act('stop', id)),
     bus.on('managed:reload:requested', ({ id }) => act('reload', id)),
+    bus.on('managed:remove:requested', ({ id }) => act('remove', id)),
     // OS processes of another machine can't be killed from here.
     bus.on('process:kill:requested', ({ pid }) => bus.emit('process:kill:result', {
       pid, success: false, error: `killing OS processes isn't available for remote servers (${remote.name})`,
@@ -207,6 +208,7 @@ export async function connectRemoteDashboard(remote: SavedRemote, opts: { scroll
     startAll: () => undefined,
     restart: (id) => act('restart', id),
     stop: (id) => act('stop', id),
+    remove: (id) => { act('remove', id); return cache.has(id); },
     stopAll: () => undefined,
     getAll: () => [...cache.values()].map(p => ({ ...p })),
     get: (id) => { const p = cache.get(id); return p ? { ...p } : undefined; },

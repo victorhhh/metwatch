@@ -100,7 +100,7 @@ export interface ServerEntry {
   error: string | null;
 }
 
-export type ProcessAction = 'restart' | 'stop' | 'reload';
+export type ProcessAction = 'restart' | 'stop' | 'reload' | 'remove';
 
 export interface ActionResult {
   ok: boolean;

@@ -21,7 +21,7 @@ export interface HostInfo {
 
 // ── Header ────────────────────────────────────────────────────────────────────
 
-export function Header({ host, width, managedCount, pm2Count = 0 }: { host: HostInfo; width: number; managedCount: number; pm2Count?: number }): React.ReactElement {
+export function Header({ host, width, managedCount, externalCount = 0 }: { host: HostInfo; width: number; managedCount: number; externalCount?: number }): React.ReactElement {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -39,7 +39,7 @@ export function Header({ host, width, managedCount, pm2Count = 0 }: { host: Host
     cpu ? `${cpu.coreCount} threads` : null,
     mem ? formatBytes(mem.total, 0) : null,
     `${getProcesses().length} procs`,
-    managedCount > 0 ? `${managedCount} managed${pm2Count > 0 ? ` (${pm2Count} pm2)` : ''}` : null,
+    managedCount > 0 ? `${managedCount} managed${externalCount > 0 ? ` (${externalCount} external)` : ''}` : null,
   ].filter((f): f is string => f !== null);
 
   // Right block: gap + "cpu ━━━━──── 57%  " + "mem ━━━━──── 73%  " + "20:27:23 "
@@ -131,7 +131,10 @@ const HELP: Array<[string, Array<[string, string]>]> = [
     ['a f', 'all / watched processes'],
     ['Enter', 'open details: charts, logs, actions'],
     ['K', 'kill selected (asks to confirm)'],
-    ['r s u', 'restart / stop / reload managed or PM2 app'],
+    ['r', 'start a stopped app, restart a running one'],
+    ['s', 'stop app (it stays on top of the list)'],
+    ['u', 'reload app (PM2 cluster: zero downtime)'],
+    ['D', 'remove app from MetWatch (asks to confirm)'],
   ]],
   ['Logs', [
     ['↑↓ PgUp PgDn', 'scroll (pauses following)'],
@@ -140,7 +143,7 @@ const HELP: Array<[string, Array<[string, string]>]> = [
   ]],
   ['Process details', [
     ['Esc ←', 'back to the dashboard'],
-    ['r s u K', 'restart / stop / reload / kill'],
+    ['r s u D K', 'start-restart / stop / reload / remove / kill'],
   ]],
 ];
 

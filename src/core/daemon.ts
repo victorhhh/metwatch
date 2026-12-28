@@ -15,6 +15,11 @@
 import os from 'os';
 import { appendFileSync, existsSync } from 'fs';
 import { spawn } from 'child_process';
+import { createPoller, type PollerHandle } from './poller.ts';
+import type { WebServerHandle } from '../web/server.ts';
+
+/** How often a daemon checks whether its Let's Encrypt certificate needs renewing. */
+const RENEWAL_CHECK_MS = 24 * 60 * 60 * 1000;
 import { join, resolve } from 'path';
 import { bus } from './event-bus.ts';
 import { loadConfig } from './config.ts';
@@ -105,6 +110,7 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
     if (shuttingDown) return;
     shuttingDown = true;
     log('shutting down');
+    renewal?.stop();
     web?.stop();
     host.stop();
     disposeSharedPowerShell();
@@ -112,7 +118,7 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
     setTimeout(() => process.exit(0), 500);
   };
 
-  let web: { stop: () => void } | null = null;
+  let web: WebServerHandle | null = null;
   const host = await createHost({
     config,
     defs: opts.resurrect ? mergeDefs(config.managedProcesses, saved.defs) : config.managedProcesses,
@@ -133,14 +139,16 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
 
   log(`started (pid ${process.pid}, cwd ${process.cwd()}${opts.resurrect ? `, restored ${saved.defs.length} saved process(es)` : ''})`);
 
+  let renewal: PollerHandle | null = null;
   if (opts.web ?? config.web.enabled) {
     const port = opts.webPort ?? config.web.port;
     try {
       const { startWebServer } = await import('../web/server.ts');
       const { resolveRemoteAccess } = await import('../web/access.ts');
-      const remote = resolveRemoteAccess(config.web, {
+      const remote = await resolveRemoteAccess(config.web, {
         ...(opts.remote !== undefined ? { remote: opts.remote } : {}),
         ...(opts.listen !== undefined ? { listen: opts.listen } : {}),
+        log: (message) => log(`web: ${message}`),
       });
       const start = (p: number) => startWebServer({ config, version: opts.version, port: p, host, allowExec: config.web.allowExec, ...(remote ? { remote } : {}) });
       const server = await start(port).catch(async (err: unknown) => {
@@ -153,6 +161,33 @@ export async function runDaemon(opts: { cwd: string; version: string } & DaemonO
       log(server.remote
         ? `web dashboard for remote sign-in on ${server.urls.join(', ')}${server.fingerprint ? ` (certificate SHA-256 ${server.fingerprint})` : ''}`
         : `web dashboard on 127.0.0.1:${server.port} (run \`mw web\` for the link)`);
+
+      // A Let's Encrypt certificate lasts 90 days, so a long-lived daemon has
+      // to renew it: check once a day and restart the listener only when a new
+      // certificate actually arrived.
+      if (remote && config.web.acme) {
+        const acmeConfig = config.web.acme;
+        renewal = createPoller({
+          intervalMs: RENEWAL_CHECK_MS,
+          initialDelayMs: RENEWAL_CHECK_MS,
+          task: async () => {
+            const { ensureCertificate } = await import('../web/auth/acme.ts');
+            const current = web?.fingerprint ?? null;
+            const next = await ensureCertificate(acmeConfig, { log: (m) => log(`web: ${m}`) });
+            const { certFingerprint } = await import('../web/auth/certs.ts');
+            if (certFingerprint(next.cert) === current) return;
+            log('web: certificate renewed; restarting the dashboard listener');
+            const listenPort = web?.port ?? port;
+            web?.stop();
+            web = await startWebServer({
+              config, version: opts.version, port: listenPort, host, allowExec: config.web.allowExec,
+              remote: { ...remote, tls: { cert: next.cert, key: next.key, fingerprint: certFingerprint(next.cert), source: 'acme', certPath: `acme:${acmeConfig.domains[0]}` } },
+            });
+            host.setWeb({ url: web.url, urls: web.urls, port: web.port, remote: web.remote, fingerprint: web.fingerprint });
+          },
+        });
+        renewal.start();
+      }
     } catch (err) {
       log(`web: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -48,7 +48,7 @@ export interface HubHandle {
   clientDisconnected: () => void;
   history: (name: string, minutes: number) => Promise<HistoryPoint[]>;
   events: (opts: { limit: number; process?: string }) => Promise<MonitorEvent[]>;
-  logs: (opts: { name: string; lines: number; grep?: string }) => Promise<LogLine[]>;
+  logs: (opts: { name: string; lines: number; grep?: string; since?: number; until?: number }) => Promise<LogLine[]>;
   act: (action: ProcessAction, name: string) => Promise<ActionResult>;
   /** Compact health; keeps metrics sampling for a while so periodic polls get fresh numbers. */
   summary: () => Promise<ServerSummary>;
@@ -226,7 +226,7 @@ export async function createHub(opts: {
       broadcast({ type: 'top', top: topProcesses() });
     }),
     bus.on('metrics:runtime:updated', () => broadcast({ type: 'runtime', runtime: getAllRuntimeMetrics() })),
-    ...(['managed:started', 'managed:stopped', 'managed:crashed', 'managed:restarted'] as const).map(name =>
+    ...(['managed:started', 'managed:stopped', 'managed:crashed', 'managed:restarted', 'managed:removed'] as const).map(name =>
       bus.on(name, () => broadcast({ type: 'processes', processes: withUsage() }))),
     bus.on('monitor:event', (event) => broadcast({ type: 'event', event })),
     bus.on('log:line', (line) => {
@@ -300,9 +300,9 @@ export async function createHub(opts: {
       return res.type === 'history' ? res.points : [];
     },
     events,
-    async logs({ name, lines, grep }) {
+    async logs({ name, lines, grep, since, until }) {
       const out: LogLine[] = [];
-      for (const msg of await reachable().request({ type: 'logs', name, lines, follow: false, ...(grep ? { grep } : {}) })) {
+      for (const msg of await reachable().request({ type: 'logs', name, lines, follow: false, ...(grep ? { grep } : {}), ...(since !== undefined ? { since } : {}), ...(until !== undefined ? { until } : {}) })) {
         if (msg.type === 'error') throw new Error(msg.message);
         if (msg.type === 'log') out.push(msg.line);
       }

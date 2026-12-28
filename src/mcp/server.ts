@@ -145,6 +145,13 @@ export function createMcpServer(deps: McpDeps): McpServer {
     annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
   }, async (args) => toContent(await lifecycle(deps, 'reload', args)));
 
+  server.registerTool('remove_process', {
+    title: 'Remove a managed process',
+    description: 'Stop a MetWatch process and take it off the managed list. Use stop_process to only stop it. PM2 apps and containers are refused.',
+    inputSchema: { name: z.string().min(1) },
+    annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async (args) => toContent(await lifecycle(deps, 'remove', args)));
+
   server.registerTool('get_process_history', {
     title: 'Process CPU/memory history',
     description: 'CPU and memory of a managed process over time (one sample per minute, up to 24h), with averages and maxima. Needs a running MetWatch dashboard or daemon.',

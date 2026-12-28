@@ -15,9 +15,11 @@ import { bus } from './event-bus.ts';
 import { FORWARDED_EVENTS, compileGrep, type ForwardedEvent, type InstanceInfo, type IpcRequest, type IpcResponse } from './ipc.ts';
 import type { LogLine, LogManagerHandle } from './log-manager.ts';
 import type { MonitorHandle } from './monitor.ts';
+import type { LogFilesHandle } from './log-files.ts';
 import type { RegistryHandle } from './registry.ts';
 import type { Snapshot } from './snapshot.ts';
-import { PM2_PREFIX, isPm2Name, type ManagedProcessDef } from '../types/managed-process.types.ts';
+import { isExternalName, type ManagedProcessDef } from '../types/managed-process.types.ts';
+import type { ManagedSourceHandle } from './managed-source.ts';
 import { CONFIG_FILENAME, parseAlertsStrict, saveAlertsToConfig } from './config.ts';
 import { resolve } from 'path';
 
@@ -34,6 +36,8 @@ export interface RequestHandlerDeps {
   /** Buffered logs (hosts). Null → PM2 history is read from its log files. */
   logManager: LogManagerHandle | null;
   monitor:    MonitorHandle | null;
+  /** Output kept on disk, for time windows older than the buffer. */
+  logFiles?:  Pick<LogFilesHandle, 'read'> | null;
   /** Null when this is not a MetWatch instance (local PM2-only backend). */
   info:       (() => InstanceInfo) | null;
   snapshot:   (top: number) => Promise<Snapshot>;
@@ -46,6 +50,8 @@ export interface RequestHandlerDeps {
     configDir:  string;
     /** Processes from the config and `mw save`, whether loaded or not. */
     configured: () => ManagedProcessDef[];
+    /** After a removal: drop it from the saved list; tells whether the config file still defines it. */
+    forget:     (name: string) => { inConfig: boolean };
     /** The web dashboard this instance serves: local link with its token, or remote addresses. */
     webLink:    () => { url: string; urls: string[]; remote: boolean; fingerprint: string | null } | null;
   };
@@ -54,11 +60,11 @@ export interface RequestHandlerDeps {
 /** Buffered lines for a logs request, oldest first. Exported for tests. */
 export function selectLogLines(
   all: LogLine[],
-  opts: { lines: number; since?: number; grep: RegExp | null },
+  opts: { lines: number; since?: number; until?: number; grep: RegExp | null },
 ): LogLine[] {
-  const since = opts.since;
+  const { since, until } = opts;
   const filtered = all.filter(l =>
-    (since === undefined || l.timestamp >= since) && (!opts.grep || opts.grep.test(l.line)));
+    (since === undefined || l.timestamp >= since) && (until === undefined || l.timestamp <= until) && (!opts.grep || opts.grep.test(l.line)));
   return filtered.slice(-opts.lines);
 }
 
@@ -70,25 +76,34 @@ export function createRequestHandler(deps: RequestHandlerDeps): (req: IpcRequest
   const knownNames = (): string[] => registry.getAll().map(p => p.name);
 
   const unknownName = (name: string): IpcResponse => {
-    if (!isHost && !isPm2Name(name)) return { type: 'error', message: `${needsInstance} Only PM2 apps (pm2:<name>) are available without one.` };
+    if (!isHost && !isExternalName(name)) {
+      return { type: 'error', message: `${needsInstance} Only PM2 apps (pm2:<name>) and Docker containers (docker:<name>) are available without one.` };
+    }
     const known = knownNames();
+    const source = registry.sourceFor(name);
     return {
       type: 'error',
       message: known.length > 0
         ? `No managed process named "${name}". Known: ${known.join(', ')}`
-        : isPm2Name(name) && !registry.pm2?.connected()
-          ? 'PM2 is not running (no PM2 daemon reachable).'
+        : source && !source.connected()
+          ? `${source.label} is not running (no daemon reachable).`
           : 'There are no managed processes.',
     };
   };
 
-  /** Resolve `all` / `pm2:all` / a single name to target names. */
+  /** Resolve `all` / `<source>:all` / a single name to target names. */
   const targets = (name: string): string[] | null => {
     const all = registry.getAll();
-    if (name === 'all') return all.filter(p => !isPm2Name(p.name)).map(p => p.name);
-    if (name === `${PM2_PREFIX}all`) return all.filter(p => isPm2Name(p.name)).map(p => p.name);
+    if (name === 'all') return all.filter(p => !isExternalName(p.name)).map(p => p.name);
+    for (const source of registry.sources) {
+      if (name === `${source.prefix}all`) return all.filter(p => p.name.startsWith(source.prefix)).map(p => p.name);
+    }
     return all.some(p => p.name === name) ? [name] : null;
   };
+
+  /** The source a `<source>:all` log scope refers to, if any. */
+  const scopeSource = (name: string): ManagedSourceHandle | null =>
+    registry.sources.find(s => name === `${s.prefix}all`) ?? null;
 
   return async (req, ctx) => {
     const reply = (msg: IpcResponse): void => { ctx.send(msg); ctx.end(); };
@@ -125,9 +140,24 @@ export function createRequestHandler(deps: RequestHandlerDeps): (req: IpcRequest
         });
       }
 
+      case 'remove': {
+        const known = registry.get(req.name);
+        if (!known) return reply(unknownName(req.name));
+        const message = await registry.act('remove', req.name);
+        const inConfig = deps.host?.forget(req.name).inConfig ?? false;
+        return reply({
+          type: 'ok',
+          message: inConfig
+            ? `${message} It is still in ${CONFIG_FILENAME}, so it comes back the next time MetWatch starts.`
+            : message,
+        });
+      }
+
       case 'logs': {
-        const pm2Scope = req.name === `${PM2_PREFIX}all`;
-        if (req.name !== 'all' && !pm2Scope && !knownNames().includes(req.name)) return reply(unknownName(req.name));
+        const scope = scopeSource(req.name);
+        // A removed process keeps its buffered output, so its events can still be opened.
+        const buffered = (deps.logManager?.getLines(req.name).length ?? 0) > 0;
+        if (req.name !== 'all' && !scope && !buffered && !knownNames().includes(req.name)) return reply(unknownName(req.name));
         let grep: RegExp | null;
         try {
           grep = compileGrep(req.grep);
@@ -135,16 +165,32 @@ export function createRequestHandler(deps: RequestHandlerDeps): (req: IpcRequest
           return reply({ type: 'error', message: `Invalid grep pattern: ${err instanceof Error ? err.message : String(err)}` });
         }
         const matchesName = (id: string): boolean =>
-          req.name === 'all' || id === req.name || (pm2Scope && isPm2Name(id));
+          req.name === 'all' || id === req.name || (scope !== null && id.startsWith(scope.prefix));
 
         let history: LogLine[];
         if (deps.logManager) {
-          history = (req.name === 'all' || pm2Scope ? deps.logManager.getAllLines() : deps.logManager.getLines(req.name)).filter(l => matchesName(l.id));
+          history = (req.name === 'all' || scope ? deps.logManager.getAllLines() : deps.logManager.getLines(req.name)).filter(l => matchesName(l.id));
         } else {
-          const pm2Id = req.name === 'all' ? `${PM2_PREFIX}all` : req.name;
-          history = registry.pm2 && isPm2Name(pm2Id) ? await registry.pm2.history(pm2Id, Math.max(req.lines, 1_000)) : [];
+          // Without a running instance only the external sources have logs; `all` asks each of them.
+          const wanted = Math.max(req.lines, 1_000);
+          const ids = req.name === 'all'
+            ? registry.sources.map(s => ({ source: s, id: `${s.prefix}all` }))
+            : (() => {
+                const source = scope ?? registry.sourceFor(req.name);
+                return source ? [{ source, id: req.name }] : [];
+              })();
+          history = [];
+          for (const { source, id } of ids) history.push(...await source.history(id, wanted));
+          history.sort((a, b) => a.timestamp - b.timestamp);
         }
-        for (const line of selectLogLines(history, { lines: req.lines, since: req.since, grep })) {
+        // An older window (an event from before a restart) may only be on disk.
+        if (deps.logFiles && req.since !== undefined && req.name !== 'all' && !scope && !isExternalName(req.name)
+            && (history.length === 0 || history[0]!.timestamp > req.since)) {
+          const before = history[0]?.timestamp ?? Number.POSITIVE_INFINITY;
+          const stored = await deps.logFiles.read(req.name, { since: req.since, until: Math.min(req.until ?? Number.POSITIVE_INFINITY, before - 1) });
+          history = [...stored, ...history];
+        }
+        for (const line of selectLogLines(history, { lines: req.lines, since: req.since, until: req.until, grep })) {
           ctx.send({ type: 'log', line });
         }
         if (!req.follow) return reply({ type: 'end' });
@@ -180,8 +226,14 @@ export function createRequestHandler(deps: RequestHandlerDeps): (req: IpcRequest
         if (!deps.monitor || !deps.host) return reply({ type: 'error', message: needsInstance });
         const parsed = parseAlertsStrict(req.alerts);
         if ('error' in parsed) return reply({ type: 'error', message: `Invalid alert settings: ${parsed.error}` });
-        const path = saveAlertsToConfig(deps.host.configDir, parsed.alerts);
-        deps.monitor.setAlerts(parsed.alerts);
+        // Email holds SMTP credentials and is edited in the config file only,
+        // so a request that leaves it out must not wipe it.
+        const sent = req.alerts as Record<string, unknown>;
+        const alerts = 'email' in sent
+          ? parsed.alerts
+          : { ...parsed.alerts, email: deps.monitor.alerts().email };
+        const path = saveAlertsToConfig(deps.host.configDir, alerts);
+        deps.monitor.setAlerts(alerts);
         return reply({ type: 'ok', message: `Alert settings saved to ${path}.` });
       }
 

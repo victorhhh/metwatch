@@ -17,6 +17,7 @@
 
 import { bus } from './event-bus.ts';
 import { createPoller, type PollerHandle } from './poller.ts';
+import { createEmailNotifier, type EmailNotifier } from './notify-email.ts';
 import type { LauncherHandle } from './launcher.ts';
 import { fetchProcessList } from '../services/process.service.ts';
 import type { AlertsConfig, AlertWebhook } from '../types/config.types.ts';
@@ -65,6 +66,8 @@ export interface MonitorOptions {
   retentionMin?: number;
   sampler?:      ProcessSampler;
   send?:         (webhook: AlertWebhook, alert: Alert) => Promise<void>;
+  /** Email delivery; the default builds one from alerts.email when set. */
+  sendEmail?:    ((alert: Alert) => Promise<void>) | null;
   now?:          () => number;
   /** Persist history and events across restarts. */
   store?:        MonitorStore;
@@ -80,7 +83,7 @@ export interface MonitorHandle {
   alerts:    () => AlertsConfig;
   /** Replace alert rules at runtime (cooldowns and loop counters are kept). */
   setAlerts: (alerts: AlertsConfig) => void;
-  /** Send a test alert to every webhook; one result per webhook. */
+  /** Send a test alert to every destination; one result per webhook and per email config. */
   testAlerts: () => Promise<Array<{ url: string; ok: boolean; error?: string }>>;
 }
 
@@ -136,6 +139,28 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
   const retentionMs = (opts.retentionMin ?? 24 * 60) * 60_000;
   const sampler = opts.sampler ?? defaultSampler;
   const send = opts.send ?? postWebhook;
+
+  // Email is optional and its transport is built on first use; it is rebuilt
+  // whenever setAlerts() changes the SMTP settings.
+  let emailNotifier: EmailNotifier | null = null;
+  let emailKey = '';
+  const emailSender = (): ((alert: Alert) => Promise<void>) | null => {
+    if (opts.sendEmail !== undefined) return opts.sendEmail;
+    const config = alerts.email;
+    if (!config) {
+      emailNotifier?.close();
+      emailNotifier = null;
+      emailKey = '';
+      return null;
+    }
+    const key = JSON.stringify(config);
+    if (key !== emailKey) {
+      emailNotifier?.close();
+      emailNotifier = createEmailNotifier(config);
+      emailKey = key;
+    }
+    return (alert) => emailNotifier!.send(alert);
+  };
   let alerts = opts.alerts;
   let pruneTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -183,11 +208,13 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
 
     record({ at, kind: 'alert', alert: kind, process, message });
     const payload: Alert = { kind, process, message, at, host: opts.hostname };
+    const report = (err: unknown): void => {
+      bus.emit('app:error', { source: 'alerts', error: err instanceof Error ? err : new Error(String(err)) });
+    };
     for (const webhook of alerts.webhooks) {
-      void send(webhook, payload).catch((err: unknown) => {
-        bus.emit('app:error', { source: 'alerts', error: err instanceof Error ? err : new Error(String(err)) });
-      });
+      void send(webhook, payload).catch(report);
     }
+    void emailSender()?.(payload).catch(report);
   }
 
   function noteRestart(process: string): void {
@@ -246,6 +273,10 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
       unsubs.push(
         bus.on('managed:started', ({ id, pid }) => record({ at: now(), kind: 'started', process: id, message: `${id} started (pid ${pid})` })),
         bus.on('managed:stopped', ({ id }) => record({ at: now(), kind: 'stopped', process: id, message: `${id} stopped` })),
+        bus.on('managed:removed', ({ id }) => {
+          restartTimes.delete(id);
+          record({ at: now(), kind: 'removed', process: id, message: `${id} removed` });
+        }),
         // Manual restarts are not a loop; only crashes count towards restartLoop.
         bus.on('managed:restarted', ({ id, restarts }) => {
           record({ at: now(), kind: 'restarted', process: id, message: `${id} restarted (#${restarts})` });
@@ -275,6 +306,8 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
       if (pruneTimer) clearInterval(pruneTimer);
       pruneTimer = null;
       for (const u of unsubs.splice(0)) u();
+      emailNotifier?.close();
+      emailNotifier = null;
       opts.store?.close?.();
     },
     events({ limit, since, process }) {
@@ -307,8 +340,8 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
     alerts: () => alerts,
     setAlerts(next) { alerts = next; },
     async testAlerts() {
-      const payload: Alert = { kind: 'crash', process: 'test', message: 'Test alert from MetWatch: webhooks are working.', at: now(), host: opts.hostname };
-      return Promise.all(alerts.webhooks.map(async (webhook) => {
+      const payload: Alert = { kind: 'crash', process: 'test', message: 'Test alert from MetWatch: alerts are working.', at: now(), host: opts.hostname };
+      const results = await Promise.all(alerts.webhooks.map(async (webhook) => {
         try {
           await send(webhook, payload);
           return { url: webhook.url, ok: true };
@@ -316,6 +349,18 @@ export function createMonitor(opts: MonitorOptions): MonitorHandle {
           return { url: webhook.url, ok: false, error: err instanceof Error ? err.message : String(err) };
         }
       }));
+      const email = emailSender();
+      if (email) {
+        // Identified by host and recipients: an SMTP password is never shown.
+        const label = `email ${alerts.email?.host ?? ''} → ${alerts.email?.to.join(', ') ?? ''}`;
+        try {
+          await email(payload);
+          results.push({ url: label, ok: true });
+        } catch (err) {
+          results.push({ url: label, ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      return results;
     },
   };
 }

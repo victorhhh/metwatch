@@ -45,8 +45,12 @@ export async function fetchEvents(opts: { limit?: number; process?: string } = {
   return (await getJson<{ events: MonitorEvent[] }>(`/api/events?${q}`)).events;
 }
 
-export async function fetchLogs(name: string, lines = 500): Promise<LogLine[]> {
+export async function fetchLogs(name: string, lines = 500, window?: { since: number; until: number }): Promise<LogLine[]> {
   const q = new URLSearchParams({ name, lines: String(lines) });
+  if (window) {
+    q.set('since', String(Math.max(1, Math.floor(window.since))));
+    q.set('until', String(Math.ceil(window.until)));
+  }
   return (await getJson<{ lines: LogLine[] }>(`/api/logs?${q}`)).lines;
 }
 

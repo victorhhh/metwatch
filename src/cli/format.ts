@@ -15,6 +15,14 @@ function table(headers: string[], rows: string[][], rightAligned: ReadonlySet<nu
   return [line(headers), ...rows.map(line)].join('\n');
 }
 
+/** Containers often run inline scripts; the table shows the start of one. */
+const COMMAND_WIDTH = 72;
+
+function shortCommand(p: ManagedProcess): string {
+  const full = `${p.command} ${p.args.join(' ')}`.replace(/\s+/g, ' ').trim();
+  return full.length > COMMAND_WIDTH ? `${full.slice(0, COMMAND_WIDTH - 1)}…` : full;
+}
+
 export function formatManagedTable(processes: ManagedProcess[], now = Date.now()): string {
   return table(
     ['NAME', 'SOURCE', 'STATUS', 'PID', 'RESTARTS', 'UPTIME', 'COMMAND'],
@@ -25,7 +33,7 @@ export function formatManagedTable(processes: ManagedProcess[], now = Date.now()
       p.pid !== null ? String(p.pid) : '-',
       String(p.restarts),
       p.status === 'running' && p.startedAt !== null ? formatSeconds((now - p.startedAt) / 1000) : '-',
-      `${p.command} ${p.args.join(' ')}`.trim(),
+      shortCommand(p),
     ]),
     new Set([3, 4]),
   );

@@ -18,12 +18,13 @@
 //   managed:stopped           — process was intentionally stopped
 //   managed:crashed           — process exited with an error (non-zero code or signal)
 //   managed:restarted         — process was restarted (crash or manual)
+//   managed:removed           — process was taken off the managed list
 //   log:line                  — stdout / stderr line from the child
 //   log:stream:started        — child stdin/stdout attached
 //   log:stream:stopped        — child exited, streams closed
 // ---------------------------------------------------------------------------
 
-import { spawn } from 'child_process';
+import { spawn as nodeSpawn } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import { bus } from './event-bus.ts';
 import { createLineSplitter } from '../utils/line-splitter.ts';
@@ -32,6 +33,9 @@ import type { ManagedProcess, ManagedProcessDef } from '../types/managed-process
 const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 const STABLE_UPTIME_MS = 10_000; // reset back-off counter after this many ms uptime
 const MAX_BACKOFF_MS   = 30_000;
+const RESTART_SETTLE_MS = 300;
+/** A process that ignores SIGTERM this long during a restart is killed. */
+const RESTART_KILL_MS   = 10_000;
 
 const INSPECTABLE_RUNTIMES = new Set(['node', 'bun']);
 
@@ -68,8 +72,11 @@ interface ProcessEntry {
   state:       ManagedProcess;
   child:       ChildProcess | null;
   backoffTimer: ReturnType<typeof setTimeout> | null;
-  /** Whether stop() was explicitly called (suppresses auto-restart) */
+  /** Whether the current run was asked to end (stop, restart, remove): its exit is not a crash */
   intentional: boolean;
+  /** Start again once the current run has exited (restart in progress) */
+  respawn: boolean;
+  killTimer: ReturnType<typeof setTimeout> | null;
   /** Timestamp the current run started (for stability check) */
   runStart: number | null;
   /** Consecutive crashes without a stable run in between (drives back-off) */
@@ -85,6 +92,8 @@ export interface LauncherHandle {
   restart: (id: string) => void;
   /** Gracefully stop a process by id (no auto-restart). */
   stop: (id: string) => void;
+  /** Stop a process and take it off the list. False when the name is unknown. */
+  remove: (id: string) => boolean;
   /** Stop all managed processes. Called on TUI quit. */
   stopAll: () => void;
   /** Get a snapshot of all managed process states. */
@@ -101,7 +110,8 @@ export interface LauncherHandle {
 
 // ── Factory ────────────────────────────────────────────────────────────────
 
-export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
+export function createLauncher(defs: ManagedProcessDef[], opts: { spawn?: typeof nodeSpawn } = {}): LauncherHandle {
+  const spawn = opts.spawn ?? nodeSpawn; // replaced in tests
   const entries = new Map<string, ProcessEntry>();
 
   function newEntry(def: ManagedProcessDef): ProcessEntry {
@@ -117,6 +127,8 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       child: null,
       backoffTimer: null,
       intentional: false,
+      respawn: false,
+      killTimer: null,
       runStart: null,
       backoffAttempt: 0,
     };
@@ -183,11 +195,7 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       entry.runStart = null;
       state.pid      = null;
       state.exitCode = null;
-      if (entry.intentional) {
-        state.status = 'stopped';
-        bus.emit('managed:stopped', { id: state.name });
-        return;
-      }
+      if (entry.intentional) return ended(entry);
       state.status = 'crashed';
       state.restarts++;
       bus.emit('managed:crashed', { id: state.name, exitCode: null, restarts: state.restarts });
@@ -207,12 +215,7 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
 
       bus.emit('log:stream:stopped', { id: state.name, exitCode });
 
-      if (entry.intentional) {
-        state.status = 'stopped';
-        state.pid    = null;
-        bus.emit('managed:stopped', { id: state.name });
-        return;
-      }
+      if (entry.intentional) return ended(entry);
 
       // Finished on its own (exit code 0): not a crash, so no crash event or
       // alert. Auto-restart still applies, as in PM2.
@@ -241,6 +244,31 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
         scheduleRestart(entry, uptimeMs);
       }
     });
+  }
+
+  /** A run that was asked to end has exited; starts the next one if this was a restart. */
+  function ended(entry: ProcessEntry): void {
+    if (entry.killTimer) clearTimeout(entry.killTimer);
+    entry.killTimer = null;
+    entry.state.status = 'stopped';
+    entry.state.pid    = null;
+    if (entries.get(entry.state.name) !== entry) return; // removed: already announced
+    bus.emit('managed:stopped', { id: entry.state.name });
+    if (!entry.respawn) return;
+    entry.respawn = false;
+    respawnSoon(entry, true);
+  }
+
+  /** Brief settle, then spawn. Uses the back-off timer slot, so stop() and remove() cancel it. */
+  function respawnSoon(entry: ProcessEntry, countRestart: boolean): void {
+    entry.backoffTimer = setTimeout(() => {
+      entry.backoffTimer = null;
+      if (countRestart) entry.state.restarts++;
+      spawnProcess(entry);
+      if (countRestart) {
+        bus.emit('managed:restarted', { id: entry.state.name, pid: entry.state.pid ?? 0, restarts: entry.state.restarts });
+      }
+    }, RESTART_SETTLE_MS);
   }
 
   // ── Back-off restart scheduler ─────────────────────────────────────────
@@ -281,22 +309,22 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       entry.backoffTimer = null;
     }
 
-    // Kill current child if running
-    if (entry.child) {
-      entry.intentional = true; // prevent crash handler from re-triggering
-      entry.child.kill('SIGTERM');
+    // Wait for the current run to exit before starting the next one: two copies
+    // at once fight over ports, and the old one's exit would look like a crash.
+    const child = entry.child;
+    if (child) {
+      entry.intentional = true;
+      entry.respawn = true;
+      child.kill('SIGTERM');
+      entry.killTimer ??= setTimeout(() => {
+        entry.killTimer = null;
+        child.kill('SIGKILL');
+      }, RESTART_KILL_MS);
+      return;
     }
 
-    // Brief settle then re-spawn
-    setTimeout(() => {
-      entry.state.restarts++;
-      spawnProcess(entry);
-      bus.emit('managed:restarted', {
-        id,
-        pid:      entry.state.pid ?? 0,
-        restarts: entry.state.restarts,
-      });
-    }, 300);
+    // Starting something that is stopped is a start, not one more restart.
+    respawnSoon(entry, entry.state.status !== 'stopped');
   }
 
   function stop(id: string): void {
@@ -309,6 +337,7 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       entry.backoffTimer = null;
     }
 
+    entry.respawn = false;
     if (entry.child) {
       entry.intentional = true;
       entry.child.kill('SIGTERM');
@@ -317,6 +346,24 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
       entry.state.status = 'stopped';
       bus.emit('managed:stopped', { id });
     }
+  }
+
+  function remove(id: string): boolean {
+    const entry = entries.get(id);
+    if (!entry) return false;
+    // Off the list first: a pending back-off or restart must not bring it back.
+    entries.delete(id);
+    if (entry.backoffTimer) {
+      clearTimeout(entry.backoffTimer);
+      entry.backoffTimer = null;
+    }
+    entry.respawn = false;
+    if (entry.child) {
+      entry.intentional = true;
+      entry.child.kill('SIGTERM');
+    }
+    bus.emit('managed:removed', { id });
+    return true;
   }
 
   function stopAll(): void {
@@ -348,5 +395,5 @@ export function createLauncher(defs: ManagedProcessDef[]): LauncherHandle {
     return { ok: true, process: { ...entry.state } };
   }
 
-  return { startAll, restart, stop, stopAll, getAll, get, start };
+  return { startAll, restart, stop, remove, stopAll, getAll, get, start };
 }

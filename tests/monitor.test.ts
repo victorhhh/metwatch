@@ -7,6 +7,7 @@ import type { ManagedProcess } from '../src/types/managed-process.types.ts';
 
 const base: AlertsConfig = {
   webhooks: [{ url: 'https://hooks.example/x', format: 'slack' }],
+  email: null,
   crash: true,
   restartLoop: { restarts: 3, withinSec: 60 },
   memoryMB: 100,
@@ -103,12 +104,13 @@ describe('alerts & integrations config', () => {
     const { config, warnings } = resolveConfig({});
     expect(warnings).toEqual([]);
     expect(config.integrations.pm2).toBe(true);
-    expect(config.alerts).toEqual({ webhooks: [], crash: true, restartLoop: { restarts: 5, withinSec: 300 }, memoryMB: null, cooldownSec: 300 });
+    expect(config.integrations.docker).toBe(true);
+    expect(config.alerts).toEqual({ webhooks: [], email: null, crash: true, restartLoop: { restarts: 5, withinSec: 300 }, memoryMB: null, cooldownSec: 300 });
   });
 
   test('valid alert settings are applied', () => {
     const { config, warnings } = resolveConfig({
-      integrations: { pm2: false },
+      integrations: { pm2: false, docker: false },
       alerts: {
         webhooks: [{ url: 'https://hooks.slack.com/services/x', format: 'slack' }, { url: 'http://localhost:9000/hook' }],
         crash: false, restartLoop: null, memoryMB: 512, cooldownSec: 0,
@@ -116,9 +118,10 @@ describe('alerts & integrations config', () => {
     });
     expect(warnings).toEqual([]);
     expect(config.integrations.pm2).toBe(false);
+    expect(config.integrations.docker).toBe(false);
     expect(config.alerts).toEqual({
       webhooks: [{ url: 'https://hooks.slack.com/services/x', format: 'slack' }, { url: 'http://localhost:9000/hook', format: 'json' }],
-      crash: false, restartLoop: null, memoryMB: 512, cooldownSec: 0,
+      email: null, crash: false, restartLoop: null, memoryMB: 512, cooldownSec: 0,
     });
   });
 

@@ -18,7 +18,7 @@ export function Processes(): React.ReactElement {
   const processes = useLive(s => s.processes);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<'all' | 'running' | 'stopped' | 'crashed'>('all');
-  const [source, setSource] = useState<'all' | 'pm2' | 'metwatch'>('all');
+  const [source, setSource] = useState<'all' | 'pm2' | 'docker' | 'metwatch'>('all');
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'name', desc: false });
 
   const rows = useMemo(() => {
@@ -52,7 +52,17 @@ export function Processes(): React.ReactElement {
     </th>
   );
 
-  const hasPm2 = processes.some(p => p.source === 'pm2');
+  // The source filter only appears once more than one source is in play.
+  const sourceOptions = useMemo(() => {
+    const present = new Set(processes.map(p => p.source ?? 'metwatch'));
+    if (present.size < 2) return null;
+    return [
+      { value: 'all' as const, label: 'All sources' },
+      ...([['metwatch', 'MetWatch'], ['pm2', 'PM2'], ['docker', 'Docker']] as const)
+        .filter(([value]) => present.has(value))
+        .map(([value, label]) => ({ value, label })),
+    ];
+  }, [processes]);
 
   return (
     <div className="grid">
@@ -66,16 +76,12 @@ export function Processes(): React.ReactElement {
         <Segmented label="Status" value={status} onChange={setStatus} options={[
           { value: 'all', label: 'All' }, { value: 'running', label: 'Running' }, { value: 'stopped', label: 'Stopped' }, { value: 'crashed', label: 'Crashed' },
         ]} />
-        {hasPm2 && (
-          <Segmented label="Source" value={source} onChange={setSource} options={[
-            { value: 'all', label: 'All sources' }, { value: 'pm2', label: 'PM2' }, { value: 'metwatch', label: 'MetWatch' },
-          ]} />
-        )}
+        {sourceOptions && <Segmented label="Source" value={source} onChange={setSource} options={sourceOptions} />}
       </div>
 
       {processes.length === 0 ? (
         <Empty icon={<IconBoxes size={22} />} title="No managed processes">
-          <p>Run <code>mw start server.ts --detach</code> or <code>pm2 start app.js</code>.</p>
+          <p>Run <code>mw start server.ts --detach</code>, <code>pm2 start app.js</code> or <code>docker run</code>.</p>
         </Empty>
       ) : rows.length === 0 ? (
         <Empty title="Nothing matches these filters" />

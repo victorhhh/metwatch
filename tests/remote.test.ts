@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { X509Certificate, createPrivateKey, scryptSync } from 'crypto';
-import { generateSelfSignedCert, certFingerprint } from '../src/web/auth/certs.ts';
+import { generateSelfSignedCert, integer, certFingerprint } from '../src/web/auth/certs.ts';
 import { createAccountStore, hashPassword, verifyPassword } from '../src/web/auth/accounts.ts';
 import { createLoginThrottle, createSessionStore } from '../src/web/auth/sessions.ts';
 import { formatAudit } from '../src/web/auth/audit.ts';
@@ -137,15 +137,15 @@ describe('rules', () => {
     expect(line).toStartWith('1970-01-01T00:00:00.000Z denied user=ana ok user=root');
   });
 
-  test('remote access refuses unsafe or incomplete setups', () => {
+  test('remote access refuses unsafe or incomplete setups', async () => {
     const prev = process.env['METWATCH_HOME'];
     process.env['METWATCH_HOME'] = tmp();
     try {
       const web = resolveConfig({}).config.web;
-      expect(resolveRemoteAccess(web)).toBeNull();
-      expect(() => resolveRemoteAccess(web, { remote: true })).toThrow('at least one user');
-      expect(() => resolveRemoteAccess({ ...web, https: false }, { remote: true })).toThrow('reverse proxy');
-      expect(() => resolveRemoteAccess(web, { remote: true, listen: 'my-host' })).toThrow('IP address');
+      expect(await resolveRemoteAccess(web)).toBeNull();
+      expect(resolveRemoteAccess(web, { remote: true })).rejects.toThrow('at least one user');
+      expect(resolveRemoteAccess({ ...web, https: false }, { remote: true })).rejects.toThrow('reverse proxy');
+      expect(resolveRemoteAccess(web, { remote: true, listen: 'my-host' })).rejects.toThrow('IP address');
     } finally {
       if (prev === undefined) delete process.env['METWATCH_HOME'];
       else process.env['METWATCH_HOME'] = prev;
@@ -164,7 +164,7 @@ describe('remote dashboard over HTTPS', () => {
 
   beforeAll(async () => {
     process.env['METWATCH_HOME'] = home;
-    const { config } = resolveConfig({ integrations: { pm2: false } });
+    const { config } = resolveConfig({ integrations: { pm2: false, docker: false } });
     host = await createHost({
       config, defs: [], mode: 'daemon', version: 'test', store: null,
       endpoint: process.platform === 'win32' ? `\\\\.\\pipe\\mw-remote-test-${process.pid}` : join(home, 'ipc.sock'),
@@ -373,5 +373,15 @@ describe('prometheus metrics', () => {
     expect(text).not.toContain('NaN');
     expect(text).not.toContain('metwatch_process_cpu_percent{process="pm2:web"');
     for (const l of text.trim().split('\n')) expect(l.startsWith('#') || /^[a-z_]+(\{.*\})? -?[\d.e+]+$/.test(l)).toBe(true);
+  });
+});
+
+describe('certificate encoding', () => {
+  test('integers use the shortest form, whatever a random serial starts with', () => {
+    const hex = (...b: number[]): string => integer(Buffer.from(b)).toString('hex');
+    expect(hex(0x00, 0x12, 0x34)).toBe('02021234');
+    expect(hex(0x00, 0x00, 0x80)).toBe('02020080');
+    expect(hex(0x81)).toBe('02020081');
+    expect(hex(0x00)).toBe('020100');
   });
 });

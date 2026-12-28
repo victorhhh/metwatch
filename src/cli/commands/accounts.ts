@@ -3,6 +3,7 @@
 //
 //   mw user add <name> [--role admin|viewer]     prompts for the password
 //   mw user list | remove <name> | passwd <name> | role <name> <admin|viewer>
+//   mw user 2fa <name> [--disable]               two-factor sign-in (TOTP)
 //   mw token create --user <name> [--name <label>] [--role viewer]
 //   mw token list | revoke <id|name>
 //
@@ -25,8 +26,9 @@ const when = (ms: number): string => new Date(ms).toLocaleString();
 
 export async function runUser(argv: string[]): Promise<void> {
   const { values, positionals } = parseCommandArgs(argv, {
-    role: { type: 'string' },
-    json: { type: 'boolean' },
+    role:    { type: 'string' },
+    disable: { type: 'boolean' },
+    json:    { type: 'boolean' },
   }, HELP_USER);
   if (values.help) return void console.log(HELP_USER);
   const json = values.json === true;
@@ -49,10 +51,10 @@ export async function runUser(argv: string[]): Promise<void> {
       case 'list':
       case undefined: {
         const users = store.users();
-        if (json) return printJson(users.map(u => ({ name: u.name, role: u.role, createdAt: u.createdAt })));
+        if (json) return printJson(users.map(u => ({ name: u.name, role: u.role, createdAt: u.createdAt, twoFactor: u.totp !== undefined })));
         if (users.length === 0) return void console.log('[MetWatch] No users. Create one with `mw user add <name> --role admin`.');
-        console.log('NAME                  ROLE    CREATED');
-        for (const u of users) console.log(`${u.name.padEnd(22)}${u.role.padEnd(8)}${when(u.createdAt)}`);
+        console.log('NAME                  ROLE    2FA  CREATED');
+        for (const u of users) console.log(`${u.name.padEnd(22)}${u.role.padEnd(8)}${(u.totp ? 'on' : 'off').padEnd(5)}${when(u.createdAt)}`);
         return;
       }
       case 'remove': {
@@ -70,6 +72,29 @@ export async function runUser(argv: string[]): Promise<void> {
         console.log(`[MetWatch] Password changed for "${user}".`);
         return;
       }
+      case '2fa': {
+        const user = need(name, 'user name');
+        if (!store.users().some(u => u.name === user.toLowerCase())) fail(`no user named "${user}"`, { json });
+        if (values.disable) {
+          const had = store.disableTotp(user);
+          if (json) return printJson({ user, twoFactor: false, changed: had });
+          console.log(had
+            ? `[MetWatch] Two-factor sign-in is off for "${user}".`
+            : `[MetWatch] "${user}" did not have two-factor sign-in.`);
+          return;
+        }
+        const { secret, uri } = store.enableTotp(user);
+        if (json) return printJson({ user, twoFactor: true, secret, uri });
+        console.log(`[MetWatch] Two-factor sign-in is on for "${user}". Add it to your authenticator app now:`);
+        console.log('');
+        console.log(`  ${uri}`);
+        console.log('');
+        console.log(`  Secret (if you type it by hand): ${secret}`);
+        console.log('');
+        console.log('[MetWatch] This secret is shown only once. Sign-ins now ask for the 6-digit code.');
+        console.log('[MetWatch] Lost the phone? Run `mw user 2fa ' + user + ' --disable` on this machine.');
+        return;
+      }
       case 'role': {
         const user = need(name, 'user name');
         const role = asRole(need(extra, 'role (admin or viewer)'), json, HELP_USER);
@@ -79,7 +104,7 @@ export async function runUser(argv: string[]): Promise<void> {
         return;
       }
       default:
-        fail(`unknown user action "${action}" (expected add, list, remove, passwd or role)`, { json, code: EXIT_USAGE, help: HELP_USER });
+        fail(`unknown user action "${action}" (expected add, list, remove, passwd, role or 2fa)`, { json, code: EXIT_USAGE, help: HELP_USER });
     }
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err), { json });

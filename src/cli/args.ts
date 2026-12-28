@@ -30,7 +30,7 @@ if (topFlags.includes('--help') || topFlags.includes('-h')) {
 }
 
 // Commands that can serve PM2 apps without a running MetWatch instance.
-const LOCAL_BACKEND_COMMANDS = new Set(['list', 'logs', 'stop', 'restart', 'reload', 'wait', 'snapshot', 'mcp']);
+const LOCAL_BACKEND_COMMANDS = new Set(['list', 'logs', 'stop', 'restart', 'reload', 'remove', 'delete', 'wait', 'snapshot', 'mcp']);
 if (subcommand && LOCAL_BACKEND_COMMANDS.has(subcommand)) enableLocalBackend();
 
 switch (subcommand) {
@@ -68,6 +68,12 @@ switch (subcommand) {
   case 'reload': {
     const { runReload } = await import('./commands/stop.ts');
     await runReload(subArgs);
+    break;
+  }
+  case 'remove':
+  case 'delete': { // the name PM2 users will try
+    const { runRemove } = await import('./commands/stop.ts');
+    await runRemove(subArgs);
     break;
   }
   case 'history': {

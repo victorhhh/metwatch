@@ -2,9 +2,10 @@
 // Logs, Events and System pages.
 // ---------------------------------------------------------------------------
 
-import React, { useMemo, useState } from 'react';
-import type { ProcessInfo } from '../../protocol.ts';
+import React, { useEffect, useMemo, useState } from 'react';
+import type { MonitorEvent, ProcessInfo } from '../../protocol.ts';
 import { useLive } from '../lib/store.ts';
+import { fetchEvents } from '../lib/api.ts';
 import { bytes, loadTone, percent, rate } from '../lib/format.ts';
 import { Card, Empty, Meter, Segmented } from '../components/ui.tsx';
 import { LogViewer } from '../components/logs.tsx';
@@ -29,21 +30,50 @@ export function LogsPage(): React.ReactElement {
 }
 
 export function EventsPage(): React.ReactElement {
-  const events = useLive(s => s.events);
+  const live = useLive(s => s.events);
+  const running = useLive(s => s.processes.map(p => p.name));
   const [kind, setKind] = useState<'all' | 'alerts' | 'crashes' | 'lifecycle'>('all');
+  const [app, setApp] = useState('all');
+  const [older, setOlder] = useState<MonitorEvent[]>([]);
+
+  // The live list is shared by every app; ask for more of the chosen one.
+  useEffect(() => {
+    setOlder([]);
+    if (app === 'all') return;
+    let cancelled = false;
+    fetchEvents({ process: app, limit: 500 }).then(e => { if (!cancelled) setOlder(e); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [app]);
+
+  // Apps that were removed still have events, so they stay selectable.
+  const apps = useMemo(() => [...new Set([...running, ...live.map(e => e.process)])].sort((a, b) => a.localeCompare(b)), [running, live]);
+  const events = useMemo(() => {
+    if (app === 'all') return live;
+    const id = (e: MonitorEvent): string => `${e.at}|${e.kind}|${e.message}`;
+    const seen = new Set(older.map(id));
+    return older.concat(live.filter(e => e.process === app && !seen.has(id(e))));
+  }, [app, live, older]);
   const list = events.filter(e =>
     kind === 'all' || (kind === 'alerts' && e.kind === 'alert') || (kind === 'crashes' && e.kind === 'crashed')
-    || (kind === 'lifecycle' && (e.kind === 'started' || e.kind === 'stopped' || e.kind === 'restarted')));
+    || (kind === 'lifecycle' && e.kind !== 'alert' && e.kind !== 'crashed'));
   return (
     <Card
       title="Events"
-      sub="Recorded by the MetWatch daemon; alerts are configured in metwatch.config.json"
-      right={<Segmented label="Kind" value={kind} onChange={setKind} options={[
-        { value: 'all', label: 'All' }, { value: 'alerts', label: 'Alerts' }, { value: 'crashes', label: 'Crashes' }, { value: 'lifecycle', label: 'Lifecycle' },
-      ]} />}
+      sub="Open one to see what the process printed. Alerts are set up in Alerts"
+      right={(
+        <div className="toolbar">
+          <select className="select" value={app} onChange={e => setApp(e.target.value)} aria-label="Application">
+            <option value="all">All applications</option>
+            {apps.map(a => <option key={a} value={a}>{a}</option>)}
+          </select>
+          <Segmented label="Kind" value={kind} onChange={setKind} options={[
+            { value: 'all', label: 'All' }, { value: 'alerts', label: 'Alerts' }, { value: 'crashes', label: 'Crashes' }, { value: 'lifecycle', label: 'Lifecycle' },
+          ]} />
+        </div>
+      )}
       flush
     >
-      <EventList events={list} />
+      <EventList events={list} context={events} />
     </Card>
   );
 }

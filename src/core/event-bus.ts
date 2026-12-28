@@ -48,8 +48,11 @@ export interface EventMap {
   'managed:stopped':           { id: string };
   'managed:crashed':           { id: string; exitCode: number | null; restarts: number };
   'managed:restarted':         { id: string; pid: number; restarts: number };
+  /** Stopped and taken off the managed list (`mw remove`). */
+  'managed:removed':           { id: string };
   'managed:restart:requested': { id: string };
   'managed:stop:requested':    { id: string };
+  'managed:remove:requested':  { id: string };
   /** PM2 cluster apps: zero-downtime reload (other apps restart). */
   'managed:reload:requested':  { id: string };
 

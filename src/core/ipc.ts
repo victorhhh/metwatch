@@ -55,6 +55,7 @@ export const FORWARDED_EVENTS = [
   'managed:stopped',
   'managed:crashed',
   'managed:restarted',
+  'managed:removed',
   'log:line',
   'metrics:runtime:updated',
   'monitor:event',
@@ -66,13 +67,15 @@ export type ForwardedEvent = { [K in ForwardedEventName]: { name: K; payload: Ev
 export type IpcRequest =
   | { type: 'info' }
   | { type: 'list' }
-  /** `name: 'all'` merges every process. `since` is unix ms; `grep` a regex source. */
-  | { type: 'logs'; name: string; lines: number; follow: boolean; since?: number; grep?: string }
+  /** `name: 'all'` merges every process. `since` / `until` are unix ms; `grep` a regex source. */
+  | { type: 'logs'; name: string; lines: number; follow: boolean; since?: number; until?: number; grep?: string }
   /** `all` = every MetWatch process; `pm2:all` = every PM2 app. */
   | { type: 'stop'; name: string }
   | { type: 'restart'; name: string }
   /** Zero-downtime reload for PM2 cluster apps; restart otherwise. */
   | { type: 'reload'; name: string }
+  /** Stop a MetWatch process and take it off the list (and off the saved list). One name, never `all`. */
+  | { type: 'remove'; name: string }
   | { type: 'start'; def: ManagedProcessDef }
   | { type: 'history'; name: string; minutes: number }
   | { type: 'events'; limit: number; since?: number; process?: string }
@@ -170,19 +173,22 @@ export function parseRequest(line: string): IpcRequest | null {
     }
 
     case 'logs': {
-      const { name, lines, follow, since, grep } = raw;
+      const { name, lines, follow, since, until, grep } = raw;
       if (!nonEmptyString(name) || !positiveInt(lines)) return null;
       if (since !== undefined && !(typeof since === 'number' && Number.isFinite(since))) return null;
+      if (until !== undefined && !(typeof until === 'number' && Number.isFinite(until))) return null;
       if (grep !== undefined && !(typeof grep === 'string' && grep.length <= MAX_GREP_LENGTH)) return null;
       const req: IpcRequest = { type: 'logs', name, lines, follow: follow === true };
       if (since !== undefined) req.since = since;
+      if (until !== undefined) req.until = until;
       if (grep !== undefined && grep !== '') req.grep = grep;
       return req;
     }
 
     case 'stop':
     case 'restart':
-    case 'reload': {
+    case 'reload':
+    case 'remove': {
       const { name } = raw;
       if (!nonEmptyString(name)) return null;
       return { type: raw['type'], name };

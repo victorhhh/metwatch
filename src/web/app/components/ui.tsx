@@ -3,8 +3,10 @@
 // toasts. Status is never color-only: every pill carries an icon and a label.
 // ---------------------------------------------------------------------------
 
+import { createPortal } from 'react-dom';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ManagedProcess } from '../../protocol.ts';
+import { sourceLabel } from '../../../types/managed-process.types.ts';
 import { IconAlert, IconCheck, IconSpin, IconSquare, IconX } from './icons.tsx';
 
 export function Card({ title, sub, right, children, flush = false, className = '' }: {
@@ -37,7 +39,8 @@ export function StatusPill({ status }: { status: ManagedProcess['status'] }): Re
 }
 
 export function SourceBadge({ source }: { source: ManagedProcess['source'] }): React.ReactElement {
-  return <span className="badge" title={source === 'pm2' ? 'Managed by PM2' : 'Managed by MetWatch'}>{source === 'pm2' ? 'PM2' : 'MetWatch'}</span>;
+  const label = sourceLabel(source);
+  return <span className="badge" title={`Managed by ${label}`}>{label}</span>;
 }
 
 export function Meter({ value, tone, label }: { value: number; tone: string; label: string }): React.ReactElement {
@@ -96,8 +99,10 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, on
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onCancel]);
-  return (
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+  // In <body>: opened from a table cell, it would inherit the cell's styles.
+  // React events still reach the row it was opened from, so they stop here.
+  return createPortal(
+    <div className="overlay" onClick={e => e.stopPropagation()} onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
       <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
         <h3 id="dlg-title">{title}</h3>
         <p>{body}</p>
@@ -106,7 +111,8 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, on
           <button type="button" ref={confirmRef} className={danger ? 'btn danger solid' : 'btn primary'} onClick={onConfirm}>{confirmLabel}</button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

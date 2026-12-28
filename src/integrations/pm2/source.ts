@@ -21,6 +21,7 @@ import { open, stat } from 'fs/promises';
 import { bus } from '../../core/event-bus.ts';
 import { createPoller, type PollerHandle } from '../../core/poller.ts';
 import type { LogLine } from '../../core/log-manager.ts';
+import type { ManagedSourceHandle } from '../../core/managed-source.ts';
 import { PM2_PREFIX, type ManagedProcess } from '../../types/managed-process.types.ts';
 import { connectPm2Bus, connectPm2Rpc, pm2Endpoints, type Pm2Bus, type Pm2Rpc } from './client.ts';
 import os from 'os';
@@ -38,7 +39,7 @@ export interface Pm2SourceOptions {
   endpoints?: { rpc: string; pub: string };
 }
 
-export interface Pm2SourceHandle {
+export interface Pm2SourceHandle extends ManagedSourceHandle {
   start:     () => Promise<void>;
   stop:      () => void;
   connected: () => boolean;
@@ -306,6 +307,8 @@ export function createPm2Source(opts: Pm2SourceOptions): Pm2SourceHandle {
   }
 
   return {
+    prefix: PM2_PREFIX,
+    label: 'PM2',
     async start() {
       if (running) return;
       running = true;
