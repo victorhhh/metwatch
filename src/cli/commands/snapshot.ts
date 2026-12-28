@@ -16,14 +16,16 @@ import { disposeSharedPowerShell } from '../../services/powershell.ts';
 
 export async function getSnapshot(top: number): Promise<Snapshot> {
   try {
-    const res = await requestOne({ type: 'snapshot', top });
-    if (res.type === 'snapshot') return res.snapshot;
-  } catch (err) {
-    if (!isNoInstanceError(err)) throw err;
-  }
-  try {
+    try {
+      const res = await requestOne({ type: 'snapshot', top });
+      if (res.type === 'snapshot') return res.snapshot;
+    } catch (err) {
+      if (!isNoInstanceError(err)) throw err;
+    }
     return await collectSnapshot({ top });
   } finally {
+    // The local backend may have sampled in this process: an open shell would
+    // keep the command from exiting on Windows.
     disposeSharedPowerShell();
   }
 }

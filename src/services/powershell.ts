@@ -50,6 +50,8 @@ export function createPowerShellSession(): PowerShellSession {
     });
     // Must be consumed or the pipe fills up and PowerShell blocks.
     proc.stderr.on('data', () => undefined);
+    // Writing to a shell that just died: its `exit` reports it.
+    proc.stdin.on('error', () => undefined);
     proc.on('error', (err) => teardown(err));
     proc.on('exit',  (code) => teardown(new Error(`powershell exited (code ${code ?? 'null'})`)));
     proc.stdin.write('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n');
@@ -60,9 +62,15 @@ export function createPowerShellSession(): PowerShellSession {
   function teardown(err: Error): void {
     if (child) {
       child.removeAllListeners();
-      child.stdout.removeAllListeners();
-      child.stderr.removeAllListeners();
+      child.on('error', () => undefined);
       child.kill();
+      // An open pipe would keep a one-shot command (`mw snapshot`) from exiting.
+      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+        stream.removeAllListeners();
+        stream.on('error', () => undefined);
+        stream.destroy();
+      }
+      child.unref();
     }
     child  = null;
     buffer = '';
@@ -119,10 +127,6 @@ export function createPowerShellSession(): PowerShellSession {
     },
     dispose(): void {
       for (const job of queue.splice(0)) job.reject(new Error('powershell session disposed'));
-      if (child) {
-        child.removeAllListeners('exit');
-        try { child.stdin.end('exit\n'); } catch { /* ignore */ }
-      }
       teardown(new Error('powershell session disposed'));
     },
   };
